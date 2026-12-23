@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld(
   Object.freeze({
     appName: 'Personal AI Assistant',
     platform: process.platform,
+    getDeviceIdentity: () => ipcRenderer.invoke('assistant:get-device-identity'),
+    startGoogleSignIn: (clientId) => ipcRenderer.invoke('assistant:google-signin', { clientId }),
     getPermissions: () => ipcRenderer.invoke('assistant:get-permissions'),
     updatePermissions: (permissions) => {
       if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) {

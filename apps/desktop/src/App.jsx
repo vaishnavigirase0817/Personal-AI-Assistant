@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AssistantCore } from './components/AssistantCore.jsx';
+import { AuthScreen } from './components/AuthScreen.jsx';
 import { ChatArea } from './components/ChatArea.jsx';
 import { SettingsModal } from './components/SettingsModal.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
@@ -6,14 +8,34 @@ import { TopBar } from './components/TopBar.jsx';
 import {
   buildUnsupportedInstructionMessage,
   createConversation,
-  createInitialConversations,
   formatTime,
 } from './data/demoAssistant.js';
 import {
   buildExecutionPlan,
   sanitizeUserMessageForDisplay,
 } from './data/taskPlanner.js';
+import { createApiClient } from './services/apiClient.js';
+import { signOutUser, subscribeToAuthState } from './services/firebase.js';
 import './App.css';
+
+const DEFAULT_PERMISSIONS = {
+  allowSafeActions: true,
+  allowWorkspaceFiles: true,
+  requireConfirmationForFinancial: true,
+  requireConfirmationForAuth: true,
+  requireConfirmationForSensitive: true,
+};
+
+function formatIsoTime(isoString) {
+  if (!isoString) {
+    return formatTime();
+  }
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) {
+    return formatTime();
+  }
+  return formatTime(date);
+}
 
 function summarizePlanOutcome(plan) {
   const executed = plan.steps.filter((s) => s.status === 'executed');
@@ -60,48 +82,230 @@ function shouldRequireStepApproval(step, permissions) {
 }
 
 function App() {
-  const [conversations, setConversations] = useState(() => createInitialConversations());
-  const [activeConversationId, setActiveConversationId] = useState(() => conversations[0].id);
+  const [authStatus, setAuthStatus] = useState('loading'); // 'loading' | 'unauthenticated' | 'authenticated'
+  const [sessionNotice, setSessionNotice] = useState('');
+  const [backendNotice, setBackendNotice] = useState('');
+
+  const [userProfile, setUserProfile] = useState(null);
+  const [devices, setDevices] = useState([]);
+  const [conversations, setConversations] = useState([]);
+  const [activeConversationId, setActiveConversationId] = useState(null);
   const [inputValue, setInputValue] = useState('');
   const [status, setStatus] = useState('Idle');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [assistantName, setAssistantName] = useState('Personal AI');
   const [reducedMotion, setReducedMotion] = useState(false);
-  const [permissions, setPermissions] = useState({
-    allowSafeActions: true,
-    allowWorkspaceFiles: true,
-    requireConfirmationForFinancial: true,
-    requireConfirmationForAuth: true,
-    requireConfirmationForSensitive: true,
-  });
+  const [permissions, setPermissions] = useState(DEFAULT_PERMISSIONS);
 
   const timersRef = useRef([]);
+  const activeUidRef = useRef(null);
 
-  function clearPendingTimers() {
+  const clearPendingTimers = useCallback(() => {
     timersRef.current.forEach((timerId) => clearTimeout(timerId));
     timersRef.current = [];
-  }
-
-  useEffect(() => {
-    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
-    if (desktopApi && typeof desktopApi.getPermissions === 'function') {
-      desktopApi
-        .getPermissions()
-        .then((policy) => {
-          if (policy && typeof policy === 'object') {
-            setPermissions(policy);
-          }
-        })
-        .catch(() => {
-          // Keep default UI permission state if IPC unavailable
-        });
-    }
-    return () => clearPendingTimers();
   }, []);
 
+  const syncElectronPermissions = useCallback(async (nextPolicy) => {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (desktopApi && typeof desktopApi.updatePermissions === 'function') {
+      try {
+        await desktopApi.updatePermissions(nextPolicy);
+      } catch {
+        // Ignore when running outside Electron
+      }
+    }
+  }, []);
+
+  const clearUserScopedState = useCallback(() => {
+    clearPendingTimers();
+    activeUidRef.current = null;
+    setUserProfile(null);
+    setDevices([]);
+    setConversations([]);
+    setActiveConversationId(null);
+    setInputValue('');
+    setStatus('Idle');
+    setIsSettingsOpen(false);
+    setAssistantName('Personal AI');
+    setReducedMotion(false);
+    setPermissions(DEFAULT_PERMISSIONS);
+    setBackendNotice('');
+    syncElectronPermissions(DEFAULT_PERMISSIONS);
+  }, [clearPendingTimers, syncElectronPermissions]);
+
+  const handleSessionExpired = useCallback(async () => {
+    setSessionNotice('Your session expired. Please sign in again.');
+    clearUserScopedState();
+    setAuthStatus('unauthenticated');
+    try {
+      await signOutUser();
+    } catch {
+      // Ignore signOut cleanup error
+    }
+  }, [clearUserScopedState]);
+
+  const apiClient = useMemo(() => createApiClient(), []);
+
+  useEffect(() => {
+    apiClient.setSessionExpiredHandler(handleSessionExpired);
+  }, [apiClient, handleSessionExpired]);
+
+  const registerCurrentDevice = useCallback(async () => {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    let identity = {
+      deviceId: 'web-browser-session',
+      deviceName: 'Browser Preview',
+      platform: 'win32',
+    };
+    if (desktopApi && typeof desktopApi.getDeviceIdentity === 'function') {
+      try {
+        identity = await desktopApi.getDeviceIdentity();
+      } catch {
+        // Use fallback identity
+      }
+    }
+
+    await apiClient.registerDevice({
+      deviceId: identity.deviceId,
+      deviceName: identity.deviceName,
+      platform: identity.platform || 'win32',
+      appVersion: '0.0.0',
+    });
+    const listRes = await apiClient.listDevices();
+    setDevices(listRes.devices || []);
+  }, [apiClient]);
+
+  const hydrateAuthenticatedUser = useCallback(
+    async (firebaseUser) => {
+      setBackendNotice('');
+      setSessionNotice('');
+      try {
+        const authRes = await apiClient.verifySession();
+        if (activeUidRef.current !== firebaseUser.uid) {
+          return;
+        }
+        setUserProfile(
+          authRes.profile || {
+            uid: firebaseUser.uid,
+            email: firebaseUser.email || '',
+            displayName: firebaseUser.displayName || firebaseUser.email || 'User',
+          },
+        );
+
+        const prefRes = await apiClient.getPreferences();
+        if (activeUidRef.current !== firebaseUser.uid) {
+          return;
+        }
+        const prefs = prefRes.preferences;
+        if (prefs?.assistantSettings?.assistantName) {
+          setAssistantName(prefs.assistantSettings.assistantName);
+        }
+        if (prefs?.interfaceSettings) {
+          setReducedMotion(Boolean(prefs.interfaceSettings.reducedMotion));
+        }
+        if (prefs?.permissionSettings) {
+          const enforcedPolicy = {
+            allowSafeActions: Boolean(prefs.permissionSettings.allowSafeActions),
+            allowWorkspaceFiles: Boolean(prefs.permissionSettings.allowWorkspaceFiles),
+            requireConfirmationForFinancial: true,
+            requireConfirmationForAuth: true,
+            requireConfirmationForSensitive: true,
+          };
+          setPermissions(enforcedPolicy);
+          syncElectronPermissions(enforcedPolicy);
+        }
+
+        const convRes = await apiClient.listConversations();
+        if (activeUidRef.current !== firebaseUser.uid) {
+          return;
+        }
+
+        let convList = (convRes.conversations || []).map((c) => ({
+          ...c,
+          updatedAtLabel: formatIsoTime(c.updatedAt),
+          messages: null,
+        }));
+
+        if (convList.length === 0) {
+          const created = await apiClient.createConversation('Current Session');
+          convList = [
+            {
+              ...created.conversation,
+              updatedAtLabel: formatIsoTime(created.conversation.updatedAt),
+              messages: [],
+            },
+          ];
+        } else {
+          const firstId = convList[0].id;
+          const msgRes = await apiClient.getConversationMessages(firstId);
+          convList[0].messages = (msgRes.messages || []).map((m) => ({
+            ...m,
+            timestamp: formatIsoTime(m.createdAt),
+            plan: null,
+          }));
+        }
+
+        if (activeUidRef.current !== firebaseUser.uid) {
+          return;
+        }
+
+        setConversations(convList);
+        setActiveConversationId(convList[0].id);
+
+        try {
+          await registerCurrentDevice();
+        } catch {
+          // Non-fatal if device sync fails
+        }
+      } catch (error) {
+        if (activeUidRef.current !== firebaseUser.uid) {
+          return;
+        }
+        // Fallback to local user-isolated session when backend is offline
+        setUserProfile({
+          uid: firebaseUser.uid,
+          email: firebaseUser.email || '',
+          displayName: firebaseUser.displayName || firebaseUser.email || 'User',
+        });
+        const localConv = {
+          ...createConversation('Current Session', []),
+          updatedAtLabel: formatTime(),
+          localOnly: true,
+        };
+        setConversations([localConv]);
+        setActiveConversationId(localConv.id);
+        setBackendNotice(
+          `Backend API unavailable (${error.message}). Conversations will stay local to this session until the backend server is running.`,
+        );
+      }
+    },
+    [apiClient, registerCurrentDevice, syncElectronPermissions],
+  );
+
+  useEffect(() => {
+    const unsubscribe = subscribeToAuthState((firebaseUser) => {
+      if (!firebaseUser) {
+        clearUserScopedState();
+        setAuthStatus('unauthenticated');
+        return;
+      }
+
+      setAuthStatus('authenticated');
+      if (activeUidRef.current !== firebaseUser.uid) {
+        activeUidRef.current = firebaseUser.uid;
+        hydrateAuthenticatedUser(firebaseUser);
+      }
+    });
+
+    return () => {
+      unsubscribe();
+      clearPendingTimers();
+    };
+  }, [clearPendingTimers, clearUserScopedState, hydrateAuthenticatedUser]);
+
   const activeConversation =
-    conversations.find((item) => item.id === activeConversationId) || conversations[0];
+    conversations.find((item) => item.id === activeConversationId) || conversations[0] || null;
 
   const effectiveAssistantName = assistantName.trim() || 'Personal AI';
 
@@ -113,7 +317,7 @@ function App() {
         }
         return {
           ...conv,
-          messages: conv.messages.map((msg) => {
+          messages: (conv.messages || []).map((msg) => {
             if (msg.id !== messageId || !msg.plan) {
               return msg;
             }
@@ -129,8 +333,20 @@ function App() {
     );
   }
 
-  async function runPlanSteps(conversationId, messageId, initialPlan, approvedStepId = null) {
+  async function persistMessageIfSynced(conversation, messagePayload) {
+    if (!conversation || conversation.localOnly) {
+      return;
+    }
+    try {
+      await apiClient.saveConversationMessage(conversation.id, messagePayload);
+    } catch {
+      // Do not crash active workflow if backend persistence fails temporarily
+    }
+  }
+
+  async function runPlanSteps(conversation, messageId, initialPlan, approvedStepId = null) {
     const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    const conversationId = conversation.id;
     let workingPlan = {
       ...initialPlan,
       steps: initialPlan.steps.map((step) => ({ ...step })),
@@ -144,7 +360,6 @@ function App() {
         continue;
       }
 
-      // Check dependencies before running this step
       const failedDep = step.dependsOn.find((depId) => {
         const depStep = workingPlan.steps.find((s) => s.stepId === depId);
         return !depStep || depStep.status !== 'executed';
@@ -173,7 +388,7 @@ function App() {
             ok: false,
             status: 'awaiting_approval',
             message: step.requiresConfirmation
-              ? 'High-impact action requires your explicit approval before execution.'
+              ? 'Confirmation required before executing this action.'
               : 'Permission for this category is disabled in Settings; approve to run once.',
           },
         };
@@ -259,15 +474,31 @@ function App() {
     }
 
     setStatus('Idle');
+
+    const executedCount = workingPlan.steps.filter((s) => s.status === 'executed').length;
+    await persistMessageIfSynced(conversation, {
+      role: 'assistant',
+      content: summarizePlanOutcome(workingPlan),
+      status: executedCount === workingPlan.steps.length ? 'completed' : 'incomplete',
+      planSummary: {
+        title: workingPlan.title,
+        totalSteps: workingPlan.steps.length,
+        completedSteps: executedCount,
+      },
+    });
   }
 
   function sendTextMessage(rawText) {
+    if (!activeConversation) {
+      return;
+    }
     const sanitizedText = sanitizeUserMessageForDisplay(rawText).trim();
     if (!sanitizedText || status === 'Thinking' || status === 'Responding') {
       return;
     }
 
-    const targetId = activeConversation.id;
+    const targetConversation = activeConversation;
+    const targetId = targetConversation.id;
     const timestamp = formatTime();
 
     const userMessage = {
@@ -282,19 +513,27 @@ function App() {
         if (conv.id !== targetId) {
           return conv;
         }
+        const currentMessages = conv.messages || [];
         const shouldRename =
-          conv.messages.length === 0 &&
+          currentMessages.length === 0 &&
           (conv.title === 'Current Session' || conv.title === 'New Session');
         return {
           ...conv,
           title: shouldRename
             ? sanitizedText.slice(0, 32) + (sanitizedText.length > 32 ? '…' : '')
             : conv.title,
-          updatedAt: timestamp,
-          messages: [...conv.messages, userMessage],
+          updatedAtLabel: timestamp,
+          lastMessagePreview: sanitizedText,
+          messages: [...currentMessages, userMessage],
         };
       }),
     );
+
+    persistMessageIfSynced(targetConversation, {
+      role: 'user',
+      content: sanitizedText,
+      status: 'sent',
+    });
 
     setInputValue('');
     setStatus('Thinking');
@@ -306,12 +545,13 @@ function App() {
       const assistantMessageId = `msg-${Date.now()}-assistant`;
 
       if (!planned || planned.kind === 'blocked') {
+        const replyContent = planned
+          ? planned.summary
+          : buildUnsupportedInstructionMessage(sanitizedText);
         const assistantMessage = {
           id: assistantMessageId,
           role: 'assistant',
-          content: planned
-            ? planned.summary
-            : buildUnsupportedInstructionMessage(sanitizedText),
+          content: replyContent,
           plan: null,
           timestamp: replyTime,
         };
@@ -321,12 +561,18 @@ function App() {
             conv.id === targetId
               ? {
                   ...conv,
-                  updatedAt: replyTime,
-                  messages: [...conv.messages, assistantMessage],
+                  updatedAtLabel: replyTime,
+                  lastMessagePreview: replyContent,
+                  messages: [...(conv.messages || []), assistantMessage],
                 }
               : conv,
           ),
         );
+        persistMessageIfSynced(targetConversation, {
+          role: 'assistant',
+          content: replyContent,
+          status: 'completed',
+        });
         setStatus('Idle');
         return;
       }
@@ -344,31 +590,36 @@ function App() {
           conv.id === targetId
             ? {
                 ...conv,
-                updatedAt: replyTime,
-                messages: [...conv.messages, assistantMessage],
+                updatedAtLabel: replyTime,
+                lastMessagePreview: planned.summary,
+                messages: [...(conv.messages || []), assistantMessage],
               }
             : conv,
         ),
       );
 
-      runPlanSteps(targetId, assistantMessageId, planned);
+      runPlanSteps(targetConversation, assistantMessageId, planned);
     }, 320);
 
     timersRef.current.push(planTimer);
   }
 
   function handleApproveStep(messageId, stepId) {
-    const conv = activeConversation;
-    const targetMsg = conv.messages.find((m) => m.id === messageId);
+    if (!activeConversation) {
+      return;
+    }
+    const targetMsg = (activeConversation.messages || []).find((m) => m.id === messageId);
     if (!targetMsg?.plan) {
       return;
     }
-    runPlanSteps(conv.id, messageId, targetMsg.plan, stepId);
+    runPlanSteps(activeConversation, messageId, targetMsg.plan, stepId);
   }
 
   function handleDenyStep(messageId, stepId) {
-    const conv = activeConversation;
-    const targetMsg = conv.messages.find((m) => m.id === messageId);
+    if (!activeConversation) {
+      return;
+    }
+    const targetMsg = (activeConversation.messages || []).find((m) => m.id === messageId);
     if (!targetMsg?.plan) {
       return;
     }
@@ -400,7 +651,123 @@ function App() {
     });
 
     const nextPlan = { ...targetMsg.plan, steps: updatedSteps };
-    updatePlanInConversation(conv.id, messageId, () => nextPlan);
+    updatePlanInConversation(activeConversation.id, messageId, () => nextPlan);
+    persistMessageIfSynced(activeConversation, {
+      role: 'assistant',
+      content: summarizePlanOutcome(nextPlan),
+      status: 'incomplete',
+    });
+  }
+
+  async function handleNewConversation() {
+    clearPendingTimers();
+    setStatus('Idle');
+    setInputValue('');
+
+    try {
+      const res = await apiClient.createConversation('New Session');
+      const created = {
+        ...res.conversation,
+        updatedAtLabel: formatIsoTime(res.conversation.updatedAt),
+        messages: [],
+      };
+      setConversations((prev) => [created, ...prev]);
+      setActiveConversationId(created.id);
+    } catch {
+      const fresh = {
+        ...createConversation('New Session', []),
+        updatedAtLabel: formatTime(),
+        localOnly: true,
+      };
+      setConversations((prev) => [fresh, ...prev]);
+      setActiveConversationId(fresh.id);
+    }
+  }
+
+  async function handleSelectConversation(id) {
+    if (!activeConversation || id === activeConversation.id) {
+      return;
+    }
+    clearPendingTimers();
+    setStatus('Idle');
+    setActiveConversationId(id);
+
+    const target = conversations.find((c) => c.id === id);
+    if (target && target.messages === null && !target.localOnly) {
+      try {
+        const res = await apiClient.getConversationMessages(id);
+        const loaded = (res.messages || []).map((m) => ({
+          ...m,
+          timestamp: formatIsoTime(m.createdAt),
+          plan: null,
+        }));
+        setConversations((prev) =>
+          prev.map((conv) => (conv.id === id ? { ...conv, messages: loaded } : conv)),
+        );
+      } catch {
+        setConversations((prev) =>
+          prev.map((conv) => (conv.id === id ? { ...conv, messages: [] } : conv)),
+        );
+      }
+    }
+  }
+
+  async function handleDeleteConversation(id) {
+    const target = conversations.find((c) => c.id === id);
+    if (!target || conversations.length <= 1) {
+      return;
+    }
+    if (!target.localOnly) {
+      try {
+        await apiClient.deleteConversation(id);
+      } catch {
+        // Ignore delete failure if backend unreachable
+      }
+    }
+    setConversations((prev) => {
+      const remaining = prev.filter((c) => c.id !== id);
+      if (activeConversationId === id && remaining.length > 0) {
+        setActiveConversationId(remaining[0].id);
+      }
+      return remaining;
+    });
+  }
+
+  function handleClearChat() {
+    if (!activeConversation) {
+      return;
+    }
+    clearPendingTimers();
+    setStatus('Idle');
+    setConversations((prev) =>
+      prev.map((conv) =>
+        conv.id === activeConversation.id
+          ? {
+              ...conv,
+              title: 'Current Session',
+              updatedAtLabel: formatTime(),
+              lastMessagePreview: '',
+              messages: [],
+            }
+          : conv,
+      ),
+    );
+  }
+
+  async function handleSaveProfile(updates) {
+    const res = await apiClient.updateProfile(updates);
+    if (res.profile) {
+      setUserProfile(res.profile);
+    }
+  }
+
+  async function handleUnregisterDevice(deviceId) {
+    try {
+      await apiClient.unregisterDevice(deviceId);
+      setDevices((prev) => prev.filter((d) => d.id !== deviceId));
+    } catch {
+      // Ignore if offline
+    }
   }
 
   async function handleUpdatePermissions(nextPermissions) {
@@ -412,53 +779,55 @@ function App() {
       requireConfirmationForSensitive: true,
     };
     setPermissions(enforced);
+    syncElectronPermissions(enforced);
 
-    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
-    if (desktopApi && typeof desktopApi.updatePermissions === 'function') {
-      try {
-        const saved = await desktopApi.updatePermissions(enforced);
-        if (saved && typeof saved === 'object') {
-          setPermissions(saved);
-        }
-      } catch {
-        // Keep local state if IPC unavailable
-      }
+    try {
+      await apiClient.updatePreferences({ permissionSettings: enforced });
+    } catch {
+      // Keep local policy when backend offline
     }
   }
 
-  function handleNewConversation() {
-    clearPendingTimers();
-    setStatus('Idle');
-    const fresh = createConversation('New Session', []);
-    setConversations((prev) => [fresh, ...prev]);
-    setActiveConversationId(fresh.id);
-    setInputValue('');
-  }
-
-  function handleSelectConversation(id) {
-    if (id === activeConversation.id) {
-      return;
+  async function handleChangeAssistantName(nextName) {
+    setAssistantName(nextName);
+    try {
+      await apiClient.updatePreferences({
+        assistantSettings: { assistantName: nextName.trim() || 'Personal AI' },
+      });
+    } catch {
+      // Ignore when offline
     }
-    clearPendingTimers();
-    setStatus('Idle');
-    setActiveConversationId(id);
   }
 
-  function handleClearChat() {
-    clearPendingTimers();
-    setStatus('Idle');
-    setConversations((prev) =>
-      prev.map((conv) =>
-        conv.id === activeConversation.id
-          ? {
-              ...conv,
-              title: 'Current Session',
-              updatedAt: formatTime(),
-              messages: [],
-            }
-          : conv,
-      ),
+  async function handleToggleReducedMotion() {
+    const nextValue = !reducedMotion;
+    setReducedMotion(nextValue);
+    try {
+      await apiClient.updatePreferences({
+        interfaceSettings: { theme: 'light', reducedMotion: nextValue },
+      });
+    } catch {
+      // Ignore when offline
+    }
+  }
+
+  async function handleLogout() {
+    clearUserScopedState();
+    setAuthStatus('unauthenticated');
+    await signOutUser();
+  }
+
+  if (authStatus === 'loading') {
+    return (
+      <div className="auth-loading">
+        <AssistantCore status="Thinking" compact={false} />
+        <p className="auth-loading__text">Verifying your Personal AI Assistant session...</p>
+      </div>
     );
+  }
+
+  if (authStatus !== 'authenticated') {
+    return <AuthScreen sessionNotice={sessionNotice} />;
   }
 
   return (
@@ -467,29 +836,38 @@ function App() {
 
       <Sidebar
         assistantName={effectiveAssistantName}
+        userProfile={userProfile}
         conversations={conversations}
-        activeConversationId={activeConversation.id}
+        activeConversationId={activeConversation?.id}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
         onNewConversation={handleNewConversation}
         onSelectConversation={handleSelectConversation}
+        onDeleteConversation={handleDeleteConversation}
         onOpenSettings={() => setIsSettingsOpen(true)}
+        onLogout={handleLogout}
       />
 
       <div className="main-column">
         <TopBar
-          conversationTitle={activeConversation.title}
+          conversationTitle={activeConversation?.title || 'Current Session'}
           status={status}
-          hasMessages={activeConversation.messages.length > 0}
+          hasMessages={(activeConversation?.messages || []).length > 0}
           isSidebarCollapsed={isSidebarCollapsed}
           onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
           onClearChat={handleClearChat}
           onOpenSettings={() => setIsSettingsOpen(true)}
         />
 
+        {backendNotice && (
+          <div className="backend-banner" role="status">
+            {backendNotice}
+          </div>
+        )}
+
         <ChatArea
           assistantName={effectiveAssistantName}
-          messages={activeConversation.messages}
+          messages={activeConversation?.messages || []}
           status={status}
           inputValue={inputValue}
           reducedMotion={reducedMotion}
@@ -503,19 +881,25 @@ function App() {
 
       <SettingsModal
         isOpen={isSettingsOpen}
+        userProfile={userProfile}
+        devices={devices}
         assistantName={assistantName}
         status={status}
         reducedMotion={reducedMotion}
         permissions={permissions}
         onClose={() => setIsSettingsOpen(false)}
-        onChangeAssistantName={setAssistantName}
+        onSaveProfile={handleSaveProfile}
+        onRegisterCurrentDevice={registerCurrentDevice}
+        onUnregisterDevice={handleUnregisterDevice}
+        onChangeAssistantName={handleChangeAssistantName}
         onChangeStatus={(nextStatus) => {
           clearPendingTimers();
           setStatus(nextStatus);
         }}
-        onToggleReducedMotion={() => setReducedMotion((prev) => !prev)}
+        onToggleReducedMotion={handleToggleReducedMotion}
         onUpdatePermissions={handleUpdatePermissions}
         onClearChat={handleClearChat}
+        onLogout={handleLogout}
       />
     </div>
   );

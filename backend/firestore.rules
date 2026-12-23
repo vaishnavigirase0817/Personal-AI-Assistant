@@ -1,0 +1,82 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all access by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function hasNoForbiddenSecretKeys(data) {
+      return !data.keys().hasAny([
+        'password',
+        'pin',
+        'cvv',
+        'cvc',
+        'otp',
+        'secret',
+        'privateKey',
+        'accessToken',
+        'refreshToken',
+        'idToken'
+      ]);
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid);
+      allow create: if isOwner(uid)
+        && hasNoForbiddenSecretKeys(request.resource.data)
+        && request.resource.data.email is string;
+      allow update: if isOwner(uid)
+        && hasNoForbiddenSecretKeys(request.resource.data)
+        && (!('email' in request.resource.data) || request.resource.data.email == resource.data.email);
+      allow delete: if false;
+
+      match /preferences/{prefId} {
+        allow read: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && hasNoForbiddenSecretKeys(request.resource.data)
+          && (!('permissionSettings' in request.resource.data) || (
+            request.resource.data.permissionSettings.requireConfirmationForFinancial == true
+            && request.resource.data.permissionSettings.requireConfirmationForAuth == true
+            && request.resource.data.permissionSettings.requireConfirmationForSensitive == true
+          ));
+        allow delete: if false;
+      }
+
+      match /conversations/{conversationId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && hasNoForbiddenSecretKeys(request.resource.data)
+          && request.resource.data.title is string
+          && request.resource.data.title.size() <= 160;
+
+        match /messages/{messageId} {
+          allow read, delete: if isOwner(uid);
+          allow create, update: if isOwner(uid)
+            && hasNoForbiddenSecretKeys(request.resource.data)
+            && request.resource.data.role in ['user', 'assistant', 'system']
+            && request.resource.data.content is string
+            && request.resource.data.content.size() <= 16000;
+        }
+      }
+
+      match /devices/{deviceId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && hasNoForbiddenSecretKeys(request.resource.data)
+          && request.resource.data.deviceName is string
+          && request.resource.data.deviceName.size() <= 120
+          && request.resource.data.platform in ['win32', 'android', 'darwin', 'linux'];
+      }
+    }
+  }
+}

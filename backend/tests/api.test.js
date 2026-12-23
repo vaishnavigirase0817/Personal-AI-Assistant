@@ -1,0 +1,362 @@
+const { after, before, describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createApp } = require('../src/app');
+
+function createInMemoryFirestore() {
+  const store = new Map();
+  let autoId = 1;
+
+  function makeDocRef(docPath) {
+    return {
+      id: docPath.split('/').pop(),
+      path: docPath,
+      async get() {
+        const data = store.get(docPath);
+        return {
+          id: docPath.split('/').pop(),
+          exists: data !== undefined,
+          ref: this,
+          data: () => (data !== undefined ? structuredClone(data) : undefined),
+        };
+      },
+      async set(data, options = {}) {
+        const existing = store.get(docPath);
+        if (options.merge && existing) {
+          store.set(docPath, { ...structuredClone(existing), ...structuredClone(data) });
+        } else {
+          store.set(docPath, structuredClone(data));
+        }
+      },
+      async delete() {
+        store.delete(docPath);
+      },
+      collection(subName) {
+        return makeColRef(`${docPath}/${subName}`);
+      },
+    };
+  }
+
+  function makeColRef(colPath) {
+    let sortField = null;
+    let sortDir = 'asc';
+    let maxLimit = Infinity;
+
+    const queryObj = {
+      orderBy(field, dir = 'asc') {
+        sortField = field;
+        sortDir = dir;
+        return queryObj;
+      },
+      limit(n) {
+        maxLimit = n;
+        return queryObj;
+      },
+      async get() {
+        const prefix = `${colPath}/`;
+        const docs = [];
+        for (const [key, val] of store.entries()) {
+          if (!key.startsWith(prefix)) continue;
+          const rest = key.slice(prefix.length);
+          if (rest.includes('/')) continue;
+          docs.push({
+            id: rest,
+            exists: true,
+            ref: makeDocRef(key),
+            data: () => structuredClone(val),
+          });
+        }
+        if (sortField) {
+          docs.sort((a, b) => {
+            const va = String(a.data()[sortField] || '');
+            const vb = String(b.data()[sortField] || '');
+            return sortDir === 'desc' ? vb.localeCompare(va) : va.localeCompare(vb);
+          });
+        }
+        return { docs: docs.slice(0, maxLimit) };
+      },
+      doc(id) {
+        const docId = id || `auto-${autoId++}`;
+        return makeDocRef(`${colPath}/${docId}`);
+      },
+    };
+
+    return queryObj;
+  }
+
+  return {
+    collection(name) {
+      return makeColRef(name);
+    },
+  };
+}
+
+function createMockAuth() {
+  const tokenMap = new Map([
+    [
+      'token-user-a',
+      { uid: 'user-a', email: 'alice@example.com', name: 'Alice', email_verified: true },
+    ],
+    [
+      'token-user-b',
+      { uid: 'user-b', email: 'bob@example.com', name: 'Bob', email_verified: true },
+    ],
+  ]);
+
+  return {
+    async verifyIdToken(token) {
+      if (token === 'expired-token') {
+        const err = new Error('Token expired');
+        err.code = 'auth/id-token-expired';
+        throw err;
+      }
+      if (token === 'revoked-token') {
+        const err = new Error('Token revoked');
+        err.code = 'auth/id-token-revoked';
+        throw err;
+      }
+      const user = tokenMap.get(token);
+      if (!user) {
+        const err = new Error('Invalid token');
+        err.code = 'auth/argument-error';
+        throw err;
+      }
+      return user;
+    },
+  };
+}
+
+describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
+  let server;
+  let baseUrl;
+
+  before(async () => {
+    const db = createInMemoryFirestore();
+    const auth = createMockAuth();
+    const app = createApp({
+      config: {
+        corsAllowedOrigins: ['http://127.0.0.1:5173'],
+        rateLimitWindowMs: 60000,
+        rateLimitMax: 500,
+        authRateLimitMax: 200,
+      },
+      firebaseState: { configured: true, auth, db },
+    });
+
+    await new Promise((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        baseUrl = `http://127.0.0.1:${addr.port}/api`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  async function request(method, pathSuffix, { token, body } = {}) {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const response = await fetch(`${baseUrl}${pathSuffix}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const json = await response.json();
+    return { status: response.status, headers: response.headers, body: json };
+  }
+
+  it('returns health status and security headers', async () => {
+    const res = await request('GET', '/health');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.firebaseConfigured, true);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(res.headers.get('x-powered-by'), null);
+  });
+
+  it('rejects missing, invalid, expired, and revoked tokens', async () => {
+    const missing = await request('GET', '/users/profile');
+    assert.equal(missing.status, 401);
+    assert.equal(missing.body.error.code, 'MISSING_TOKEN');
+
+    const invalid = await request('GET', '/users/profile', { token: 'bogus-token' });
+    assert.equal(invalid.status, 401);
+    assert.equal(invalid.body.error.code, 'INVALID_TOKEN');
+
+    const expired = await request('GET', '/users/profile', { token: 'expired-token' });
+    assert.equal(expired.status, 401);
+    assert.equal(expired.body.error.code, 'TOKEN_EXPIRED');
+
+    const revoked = await request('GET', '/users/profile', { token: 'revoked-token' });
+    assert.equal(revoked.status, 401);
+    assert.equal(revoked.body.error.code, 'TOKEN_EXPIRED');
+  });
+
+  it('verifies token, isolates profiles, and enforces mandatory sensitive permissions', async () => {
+    const verifyA = await request('POST', '/auth/verify', { token: 'token-user-a' });
+    assert.equal(verifyA.status, 200);
+    assert.equal(verifyA.body.profile.uid, 'user-a');
+    assert.equal(verifyA.body.profile.email, 'alice@example.com');
+
+    const verifyB = await request('POST', '/auth/verify', { token: 'token-user-b' });
+    assert.equal(verifyB.status, 200);
+    assert.equal(verifyB.body.profile.uid, 'user-b');
+
+    // User A updates displayName; User B profile must remain unaffected
+    const updateA = await request('PATCH', '/users/profile', {
+      token: 'token-user-a',
+      body: { displayName: 'Alice Updated' },
+    });
+    assert.equal(updateA.status, 200);
+    assert.equal(updateA.body.profile.displayName, 'Alice Updated');
+
+    const profileB = await request('GET', '/users/profile', { token: 'token-user-b' });
+    assert.equal(profileB.status, 200);
+    assert.equal(profileB.body.profile.displayName, 'Bob');
+
+    // Attempt to disable sensitive confirmations or switch to dark theme must be overridden
+    const prefUpdate = await request('PUT', '/users/preferences', {
+      token: 'token-user-a',
+      body: {
+        permissionSettings: {
+          allowSafeActions: false,
+          allowWorkspaceFiles: true,
+          requireConfirmationForFinancial: false,
+          requireConfirmationForAuth: false,
+          requireConfirmationForSensitive: false,
+        },
+        interfaceSettings: {
+          theme: 'dark',
+          reducedMotion: true,
+        },
+      },
+    });
+    assert.equal(prefUpdate.status, 200);
+    assert.equal(prefUpdate.body.preferences.permissionSettings.allowSafeActions, false);
+    assert.equal(
+      prefUpdate.body.preferences.permissionSettings.requireConfirmationForFinancial,
+      true,
+    );
+    assert.equal(prefUpdate.body.preferences.permissionSettings.requireConfirmationForAuth, true);
+    assert.equal(
+      prefUpdate.body.preferences.permissionSettings.requireConfirmationForSensitive,
+      true,
+    );
+    assert.equal(prefUpdate.body.preferences.interfaceSettings.theme, 'light');
+  });
+
+  it('prevents cross-user access to conversations and redacts secrets', async () => {
+    const convA = await request('POST', '/conversations', {
+      token: 'token-user-a',
+      body: { title: 'Alice Private Session', uid: 'user-b' }, // client-supplied uid must be ignored
+    });
+    assert.equal(convA.status, 201);
+    const convId = convA.body.conversation.id;
+
+    // Save message with accidental inline secret -> redacted
+    const msgA = await request('POST', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+      body: {
+        role: 'user',
+        content: 'Test with password=SecretValue123',
+        status: 'sent',
+      },
+    });
+    assert.equal(msgA.status, 201);
+    assert.equal(msgA.body.message.content.includes('SecretValue123'), false);
+    assert.match(msgA.body.message.content, /\[REDACTED_SECRET\]/);
+
+    // Forbidden credential key must return 400
+    const forbiddenKey = await request('POST', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+      body: { role: 'user', content: 'hi', password: '123' },
+    });
+    assert.equal(forbiddenKey.status, 400);
+    assert.equal(forbiddenKey.body.error.code, 'FORBIDDEN_CREDENTIAL_FIELD');
+
+    // User B cannot list, read, write to, or delete User A's conversation
+    const listB = await request('GET', '/conversations', { token: 'token-user-b' });
+    assert.equal(listB.status, 200);
+    assert.equal(listB.body.conversations.length, 0);
+
+    const readB = await request('GET', `/conversations/${convId}/messages`, {
+      token: 'token-user-b',
+    });
+    assert.equal(readB.status, 404);
+
+    const writeB = await request('POST', `/conversations/${convId}/messages`, {
+      token: 'token-user-b',
+      body: { role: 'user', content: 'Injected' },
+    });
+    assert.equal(writeB.status, 404);
+
+    const deleteB = await request('DELETE', `/conversations/${convId}`, {
+      token: 'token-user-b',
+    });
+    assert.equal(deleteB.status, 404);
+
+    // User A can still read and delete their own conversation
+    const readA = await request('GET', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+    });
+    assert.equal(readA.status, 200);
+    assert.equal(readA.body.messages.length, 1);
+
+    const deleteA = await request('DELETE', `/conversations/${convId}`, {
+      token: 'token-user-a',
+    });
+    assert.equal(deleteA.status, 200);
+  });
+
+  it('prevents cross-user access to registered devices', async () => {
+    const regA = await request('POST', '/devices', {
+      token: 'token-user-a',
+      body: {
+        deviceId: 'win-laptop-alice',
+        deviceName: 'Alice Windows PC',
+        platform: 'win32',
+        appVersion: '1.0.0',
+      },
+    });
+    assert.equal(regA.status, 201);
+    assert.equal(regA.body.device.id, 'win-laptop-alice');
+
+    const listB = await request('GET', '/devices', { token: 'token-user-b' });
+    assert.equal(listB.status, 200);
+    assert.equal(listB.body.devices.length, 0);
+
+    const patchB = await request('PATCH', '/devices/win-laptop-alice', {
+      token: 'token-user-b',
+      body: { deviceName: 'Hijacked' },
+    });
+    assert.equal(patchB.status, 404);
+
+    const delB = await request('DELETE', '/devices/win-laptop-alice', {
+      token: 'token-user-b',
+    });
+    assert.equal(delB.status, 404);
+
+    const listA = await request('GET', '/devices', { token: 'token-user-a' });
+    assert.equal(listA.status, 200);
+    assert.equal(listA.body.devices.length, 1);
+    assert.equal(listA.body.devices[0].deviceName, 'Alice Windows PC');
+  });
+
+  it('includes strict Firestore rules denying default access and isolating users/{uid}', () => {
+    const rules = fs.readFileSync(
+      path.resolve(__dirname, '..', 'firestore.rules'),
+      'utf8',
+    );
+    assert.match(rules, /allow read, write: if false;/);
+    assert.match(rules, /request\.auth\.uid == uid/);
+    assert.match(rules, /hasNoForbiddenSecretKeys/);
+  });
+});

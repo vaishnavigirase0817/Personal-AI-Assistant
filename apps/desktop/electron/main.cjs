@@ -1,9 +1,12 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const electron = require('electron');
 const { createActionResult, validateActionRequest } = require('../../../shared/actions.cjs');
 const { executeDeviceAction } = require('./deviceAgent.cjs');
+const { startGooglePkceSignIn } = require('./oauthGoogle.cjs');
 
 process.on('uncaughtException', (error) => {
   console.error('[electron] Uncaught exception:', error);
@@ -36,13 +39,21 @@ const DEV_SERVER_ORIGIN = new URL(DEV_SERVER_URL).origin;
 const PROD_INDEX_PATH = path.resolve(__dirname, '..', 'dist', 'index.html');
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
 
+const BACKEND_CONNECT_ORIGINS = [
+  'http://127.0.0.1:4000',
+  'http://localhost:4000',
+  'https://identitytoolkit.googleapis.com',
+  'https://securetoken.googleapis.com',
+  'https://www.googleapis.com',
+].join(' ');
+
 const PROD_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
-  "img-src 'self' data:",
+  "img-src 'self' data: https://lh3.googleusercontent.com",
   "font-src 'self'",
-  "connect-src 'none'",
+  `connect-src 'self' ${BACKEND_CONNECT_ORIGINS}`,
   "object-src 'none'",
   "base-uri 'self'",
   "frame-ancestors 'none'",
@@ -53,9 +64,9 @@ const DEV_CSP = [
   `default-src 'self' ${DEV_SERVER_ORIGIN}`,
   `script-src 'self' 'unsafe-inline' ${DEV_SERVER_ORIGIN}`,
   `style-src 'self' 'unsafe-inline' ${DEV_SERVER_ORIGIN}`,
-  `img-src 'self' data: ${DEV_SERVER_ORIGIN}`,
+  `img-src 'self' data: ${DEV_SERVER_ORIGIN} https://lh3.googleusercontent.com`,
   `font-src 'self' ${DEV_SERVER_ORIGIN}`,
-  `connect-src 'self' ${DEV_SERVER_ORIGIN} ws://127.0.0.1:5173`,
+  `connect-src 'self' ${DEV_SERVER_ORIGIN} ws://127.0.0.1:5173 ${BACKEND_CONNECT_ORIGINS}`,
   "object-src 'none'",
   "base-uri 'self'",
   "frame-ancestors 'none'",
@@ -163,7 +174,52 @@ function configureSecurityPolicies() {
   session.defaultSession.setPermissionCheckHandler(() => false);
 }
 
+function getOrCreateDeviceIdentity() {
+  const identityPath = path.join(app.getPath('userData'), 'device-identity.json');
+  try {
+    if (fs.existsSync(identityPath)) {
+      const parsed = JSON.parse(fs.readFileSync(identityPath, 'utf8'));
+      if (parsed && typeof parsed.deviceId === 'string' && parsed.deviceId.trim()) {
+        return {
+          deviceId: parsed.deviceId.trim(),
+          deviceName: os.hostname() || parsed.deviceName || 'Windows PC',
+          platform: process.platform,
+        };
+      }
+    }
+  } catch {
+    // Regenerate clean device identity if file is unreadable
+  }
+
+  const identity = {
+    deviceId: `win-${crypto.randomUUID()}`,
+    deviceName: os.hostname() || 'Windows PC',
+    platform: process.platform,
+  };
+  try {
+    fs.writeFileSync(identityPath, JSON.stringify(identity, null, 2), 'utf8');
+  } catch {
+    // Ignore disk write failure and return ephemeral identity
+  }
+  return identity;
+}
+
 function registerIpcHandlers() {
+  ipcMain.handle('assistant:get-device-identity', (event) => {
+    if (!isAuthorizedSender(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+    return getOrCreateDeviceIdentity();
+  });
+
+  ipcMain.handle('assistant:google-signin', async (event, payload) => {
+    if (!isAuthorizedSender(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+    const clientId = payload && typeof payload.clientId === 'string' ? payload.clientId : '';
+    return startGooglePkceSignIn({ clientId, shell });
+  });
+
   ipcMain.handle('assistant:get-permissions', (event) => {
     if (!isAuthorizedSender(event)) {
       throw new Error('Unauthorized IPC sender.');
