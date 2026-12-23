@@ -1,0 +1,95 @@
+import { useEffect, useState } from 'react';
+
+export function TopBar({
+  conversationTitle,
+  status,
+  hasMessages,
+  isSidebarCollapsed,
+  onToggleSidebar,
+  onClearChat,
+  onOpenSettings,
+}) {
+  const [now, setNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(new Date());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const formattedDate = now.toLocaleDateString([], {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  const formattedTime = now.toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+
+  return (
+    <header className="topbar">
+      <div className="topbar__left">
+        {isSidebarCollapsed && (
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onToggleSidebar}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+            </svg>
+          </button>
+        )}
+
+        <div className="topbar__title-group">
+          <h1 className="topbar__title">{conversationTitle}</h1>
+          <div className={`status-pill status-pill--${status.toLowerCase()}`} role="status">
+            <span className="status-pill__dot" aria-hidden="true" />
+            <span className="status-pill__text">{status}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="topbar__right">
+        <button
+          type="button"
+          className="ghost-btn"
+          onClick={onClearChat}
+          disabled={!hasMessages}
+          title="Clear current conversation"
+        >
+          Clear Chat
+        </button>
+
+        <div className="clock-display" aria-label="Current date and time">
+          <span className="clock-display__time">{formattedTime}</span>
+          <span className="clock-display__date">{formattedDate}</span>
+        </div>
+
+        <button
+          type="button"
+          className="icon-button"
+          onClick={onOpenSettings}
+          title="Open settings"
+          aria-label="Open settings"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"
+            />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
+      </div>
+    </header>
+  );
+}

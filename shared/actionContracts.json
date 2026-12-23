@@ -1,0 +1,232 @@
+{
+  "version": "3.0.0",
+  "authorizedWorkspaceRoots": {
+    "documents": { "label": "Documents" },
+    "desktop": { "label": "Desktop" },
+    "downloads": { "label": "Downloads" }
+  },
+  "permissionCategories": {
+    "normal": {
+      "label": "Normal Actions",
+      "description": "Ordinary apps, folders, code writing, reading workspace files, and normal web searches.",
+      "defaultAutoExecute": true
+    },
+    "financial": {
+      "label": "Financial Applications",
+      "description": "Banking, UPI, investment, and payment applications.",
+      "defaultAutoExecute": false,
+      "alwaysConfirm": true
+    },
+    "authentication": {
+      "label": "Authentication & Login",
+      "description": "Sign-in workflows, account security settings, and authentication prompts.",
+      "defaultAutoExecute": false,
+      "alwaysConfirm": true
+    },
+    "high_impact": {
+      "label": "High-Impact Actions",
+      "description": "Payments, money transfers, deleting files, overwriting existing files, and sensitive changes.",
+      "defaultAutoExecute": false,
+      "alwaysConfirm": true
+    }
+  },
+  "financialApps": {
+    "phonepe": { "label": "PhonePe", "url": "https://www.phonepe.com", "kind": "upi" },
+    "googlepay": { "label": "Google Pay", "url": "https://pay.google.com", "kind": "upi" },
+    "paytm": { "label": "Paytm", "url": "https://paytm.com", "kind": "upi" },
+    "bhim": { "label": "BHIM UPI", "url": "https://www.bhimupi.org.in", "kind": "upi" },
+    "paypal": { "label": "PayPal", "url": "https://www.paypal.com", "kind": "payment" },
+    "zerodha": { "label": "Zerodha Kite", "url": "https://kite.zerodha.com", "kind": "investment" },
+    "groww": { "label": "Groww", "url": "https://groww.in", "kind": "investment" },
+    "hdfc": { "label": "HDFC NetBanking", "url": "https://www.hdfcbank.com", "kind": "banking" },
+    "icici": { "label": "ICICI Bank", "url": "https://www.icicibank.com", "kind": "banking" },
+    "sbi": { "label": "SBI Online", "url": "https://www.onlinesbi.sbi", "kind": "banking" },
+    "kotak": { "label": "Kotak Mahindra Bank", "url": "https://www.kotak.com", "kind": "banking" }
+  },
+  "authTargets": {
+    "google": { "label": "Google Account", "loginUrl": "https://accounts.google.com", "securityUrl": "https://myaccount.google.com/security" },
+    "microsoft": { "label": "Microsoft Account", "loginUrl": "https://login.microsoftonline.com", "securityUrl": "https://account.microsoft.com/security" },
+    "github": { "label": "GitHub", "loginUrl": "https://github.com/login", "securityUrl": "https://github.com/settings/security" },
+    "chatgpt": { "label": "ChatGPT", "loginUrl": "https://chatgpt.com/auth/login", "securityUrl": "https://chatgpt.com" },
+    "instagram": { "label": "Instagram", "loginUrl": "https://www.instagram.com/accounts/login/", "securityUrl": "https://www.instagram.com/accounts/privacy_and_security/" }
+  },
+  "actions": {
+    "open_app": {
+      "actionId": "open_app",
+      "label": "Open Application",
+      "description": "Launch an allowlisted Windows desktop application.",
+      "permissionLevel": "device.app.launch",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["appId"],
+      "allowedApps": {
+        "notepad": { "label": "Notepad" },
+        "calculator": { "label": "Calculator" },
+        "explorer": { "label": "File Explorer" },
+        "paint": { "label": "Paint" },
+        "chrome": { "label": "Google Chrome" },
+        "edge": { "label": "Microsoft Edge" },
+        "vscode": { "label": "Visual Studio Code" }
+      }
+    },
+    "open_url": {
+      "actionId": "open_url",
+      "label": "Open Web URL",
+      "description": "Open a validated http/https URL in the default browser.",
+      "permissionLevel": "device.browser.open_url",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["url"],
+      "allowedProtocols": ["https:", "http:"],
+      "maxUrlLength": 2048
+    },
+    "open_known_folder": {
+      "actionId": "open_known_folder",
+      "label": "Open Known Folder",
+      "description": "Open a standard Windows user library folder in File Explorer.",
+      "permissionLevel": "device.filesystem.open_known_folder",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["folderId"],
+      "allowedFolders": {
+        "downloads": { "label": "Downloads" },
+        "documents": { "label": "Documents" },
+        "desktop": { "label": "Desktop" },
+        "pictures": { "label": "Pictures" },
+        "music": { "label": "Music" },
+        "videos": { "label": "Videos" }
+      }
+    },
+    "list_known_folder": {
+      "actionId": "list_known_folder",
+      "label": "List Folder Contents",
+      "description": "List files in a standard Windows user folder with optional extension filtering.",
+      "permissionLevel": "device.filesystem.read_known_folder",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["folderId", "extension"],
+      "allowedFolders": {
+        "downloads": { "label": "Downloads" },
+        "documents": { "label": "Documents" },
+        "desktop": { "label": "Desktop" },
+        "pictures": { "label": "Pictures" },
+        "music": { "label": "Music" },
+        "videos": { "label": "Videos" }
+      }
+    },
+    "create_folder": {
+      "actionId": "create_folder",
+      "label": "Create Workspace Folder",
+      "description": "Create a folder inside an authorized Windows user workspace root.",
+      "permissionLevel": "device.filesystem.workspace_write",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "relativePath"]
+    },
+    "write_file": {
+      "actionId": "write_file",
+      "label": "Write Workspace File",
+      "description": "Create and write content to a file inside an authorized workspace root. Overwriting existing files requires explicit confirmation.",
+      "permissionLevel": "device.filesystem.workspace_write",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "requiresConfirmationOnOverwrite": true,
+      "maxContentBytes": 524288,
+      "allowedParams": ["rootId", "relativePath", "content", "overwrite"]
+    },
+    "read_file": {
+      "actionId": "read_file",
+      "label": "Read Workspace File",
+      "description": "Read text content from a file inside an authorized workspace root.",
+      "permissionLevel": "device.filesystem.workspace_read",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "relativePath"]
+    },
+    "verify_file": {
+      "actionId": "verify_file",
+      "label": "Verify Saved File",
+      "description": "Verify that a workspace file exists, is saved on disk, and contains expected content.",
+      "permissionLevel": "device.filesystem.workspace_read",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "relativePath", "expectedSnippet"]
+    },
+    "open_in_vscode": {
+      "actionId": "open_in_vscode",
+      "label": "Open Workspace & File in VS Code",
+      "description": "Open an authorized workspace folder and/or file directly in Visual Studio Code.",
+      "permissionLevel": "device.app.vscode_open",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "workspaceRelativePath", "fileRelativePath"]
+    },
+    "open_financial_app": {
+      "actionId": "open_financial_app",
+      "label": "Open Financial Application",
+      "description": "Open a recognized UPI, banking, or investment application/portal. Always requires explicit confirmation.",
+      "permissionLevel": "device.financial.open_app",
+      "permissionCategory": "financial",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "involvesMoney": true,
+      "requiresConfirmation": true,
+      "allowedParams": ["serviceId"]
+    },
+    "auth_action": {
+      "actionId": "auth_action",
+      "label": "Authentication / Account Access",
+      "description": "Open a trusted login or account security page so the user can authenticate directly. Never collects or stores credentials.",
+      "permissionLevel": "device.auth.open_trusted_portal",
+      "permissionCategory": "authentication",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "involvesSensitiveAuth": true,
+      "requiresConfirmation": true,
+      "allowedParams": ["targetId", "authIntent", "targetUrl"]
+    },
+    "initiate_payment": {
+      "actionId": "initiate_payment",
+      "label": "Initiate Payment / Transfer",
+      "description": "Prepare a payment handoff to a trusted financial service. Always requires a separate explicit confirmation and user PIN/OTP completion inside the trusted app.",
+      "permissionLevel": "device.financial.payment",
+      "permissionCategory": "high_impact",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "involvesMoney": true,
+      "requiresConfirmation": true,
+      "allowedCurrencies": ["INR", "USD", "EUR", "GBP"],
+      "maxAmount": 1000000,
+      "allowedParams": ["serviceId", "recipient", "amount", "currency", "purpose"]
+    },
+    "delete_file": {
+      "actionId": "delete_file",
+      "label": "Delete Workspace File",
+      "description": "Delete a file inside an authorized workspace root. Always requires explicit user confirmation.",
+      "permissionLevel": "device.filesystem.workspace_delete",
+      "permissionCategory": "high_impact",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "requiresConfirmation": true,
+      "allowedParams": ["rootId", "relativePath"]
+    }
+  }
+}

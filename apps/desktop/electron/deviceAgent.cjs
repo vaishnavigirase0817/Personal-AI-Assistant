@@ -1,0 +1,994 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const {
+  AUTH_TARGETS,
+  FINANCIAL_APPS,
+  createActionResult,
+  validateActionRequest,
+} = require('../../../shared/actions.cjs');
+
+function resolveAppExecutable(appId) {
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localAppData = process.env.LOCALAPPDATA || '';
+
+  const candidatesByApp = {
+    notepad: [path.join(systemRoot, 'System32', 'notepad.exe')],
+    calculator: [path.join(systemRoot, 'System32', 'calc.exe')],
+    explorer: [path.join(systemRoot, 'explorer.exe')],
+    paint: [path.join(systemRoot, 'System32', 'mspaint.exe')],
+    chrome: [
+      path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      localAppData ? path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    ],
+    edge: [
+      path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    ],
+    vscode: [
+      localAppData ? path.join(localAppData, 'Programs', 'Microsoft VS Code', 'Code.exe') : '',
+      path.join(programFiles, 'Microsoft VS Code', 'Code.exe'),
+    ],
+  };
+
+  const candidates = (candidatesByApp[appId] || []).filter(Boolean);
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function defaultSpawnApp(executablePath, args = []) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executablePath, args, {
+      shell: false,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+
+    let settled = false;
+
+    child.once('error', (error) => {
+      if (!settled) {
+        settled = true;
+        reject(error);
+      }
+    });
+
+    child.once('spawn', () => {
+      if (!settled) {
+        settled = true;
+        child.unref();
+        resolve({ pid: child.pid });
+      }
+    });
+  });
+}
+
+function isPathInsideRoot(candidatePath, rootPath) {
+  const normalizedRoot = path.resolve(rootPath).toLowerCase();
+  const normalizedCandidate = path.resolve(candidatePath).toLowerCase();
+  return (
+    normalizedCandidate === normalizedRoot ||
+    normalizedCandidate.startsWith(`${normalizedRoot}${path.sep}`)
+  );
+}
+
+function resolveNearestExistingPath(targetPath, existsSyncFn) {
+  let current = path.resolve(targetPath);
+  while (!existsSyncFn(current)) {
+    const parent = path.dirname(current);
+    if (parent === current) {
+      break;
+    }
+    current = parent;
+  }
+  return current;
+}
+
+function resolveSafeWorkspaceTarget(rootId, relativePath, deps) {
+  const rootPath = path.resolve(deps.app.getPath(rootId));
+  if (!deps.existsSync(rootPath)) {
+    return {
+      ok: false,
+      error: `Authorized root folder "${rootId}" does not exist on disk (${rootPath}).`,
+    };
+  }
+
+  const targetPath = relativePath ? path.resolve(rootPath, relativePath) : rootPath;
+  if (!isPathInsideRoot(targetPath, rootPath)) {
+    return { ok: false, error: 'Resolved path escapes authorized workspace root.' };
+  }
+
+  if (relativePath && path.resolve(targetPath).toLowerCase() === rootPath.toLowerCase()) {
+    return { ok: false, error: 'Target path cannot match workspace root directly.' };
+  }
+
+  if (deps.realpathSync) {
+    try {
+      const realRoot = deps.realpathSync(rootPath);
+      const nearestExisting = resolveNearestExistingPath(targetPath, deps.existsSync);
+      const realNearest = deps.realpathSync(nearestExisting);
+      if (!isPathInsideRoot(realNearest, realRoot)) {
+        return {
+          ok: false,
+          error: 'Symlink or junction target escapes authorized workspace root.',
+        };
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Failed to verify workspace path containment: ${error.message}`,
+      };
+    }
+  }
+
+  return { ok: true, rootPath, targetPath };
+}
+
+async function handleOpenApp({ requestId, contract, params }, deps) {
+  const executablePath = deps.resolveAppExecutable(params.appId);
+  if (!executablePath) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_app',
+      requestId,
+      status: 'error',
+      message: `${contract.allowedApps[params.appId].label} executable was not found on this Windows system.`,
+      details: { appId: params.appId },
+    });
+  }
+
+  try {
+    const launchInfo = await deps.spawnApp(executablePath, []);
+    return createActionResult({
+      ok: true,
+      actionId: 'open_app',
+      requestId,
+      status: 'executed',
+      message: `Launched ${contract.allowedApps[params.appId].label}.`,
+      details: {
+        appId: params.appId,
+        executablePath,
+        pid: launchInfo?.pid ?? null,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_app',
+      requestId,
+      status: 'error',
+      message: `Failed to launch ${contract.allowedApps[params.appId].label}: ${error.message}`,
+      details: { appId: params.appId },
+    });
+  }
+}
+
+async function handleOpenUrl({ requestId, params }, deps) {
+  try {
+    await deps.shell.openExternal(params.url);
+    return createActionResult({
+      ok: true,
+      actionId: 'open_url',
+      requestId,
+      status: 'executed',
+      message: `Opened URL in default browser: ${params.url}`,
+      details: { url: params.url },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_url',
+      requestId,
+      status: 'error',
+      message: `Failed to open URL: ${error.message}`,
+      details: { url: params.url },
+    });
+  }
+}
+
+async function handleOpenKnownFolder({ requestId, contract, params }, deps) {
+  let folderPath;
+  try {
+    folderPath = deps.app.getPath(params.folderId);
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_known_folder',
+      requestId,
+      status: 'error',
+      message: `Unable to resolve folder "${params.folderId}": ${error.message}`,
+      details: { folderId: params.folderId },
+    });
+  }
+
+  if (!deps.existsSync(folderPath)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_known_folder',
+      requestId,
+      status: 'error',
+      message: `Folder path does not exist: ${folderPath}`,
+      details: { folderId: params.folderId, folderPath },
+    });
+  }
+
+  const openError = await deps.shell.openPath(folderPath);
+  if (openError) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_known_folder',
+      requestId,
+      status: 'error',
+      message: `Failed to open ${contract.allowedFolders[params.folderId].label}: ${openError}`,
+      details: { folderId: params.folderId, folderPath },
+    });
+  }
+
+  return createActionResult({
+    ok: true,
+    actionId: 'open_known_folder',
+    requestId,
+    status: 'executed',
+    message: `Opened ${contract.allowedFolders[params.folderId].label} folder.`,
+    details: { folderId: params.folderId, folderPath },
+  });
+}
+
+async function handleListKnownFolder({ requestId, contract, params }, deps) {
+  let folderPath;
+  try {
+    folderPath = deps.app.getPath(params.folderId);
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'list_known_folder',
+      requestId,
+      status: 'error',
+      message: `Unable to resolve folder "${params.folderId}": ${error.message}`,
+    });
+  }
+
+  if (!deps.existsSync(folderPath)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'list_known_folder',
+      requestId,
+      status: 'error',
+      message: `Folder path does not exist: ${folderPath}`,
+    });
+  }
+
+  try {
+    const entries = deps.fs.readdirSync(folderPath, { withFileTypes: true });
+    const extFilter = params.extension || '';
+    const items = [];
+
+    for (const entry of entries) {
+      if (extFilter) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith(extFilter)) {
+          continue;
+        }
+      }
+
+      const fullPath = path.join(folderPath, entry.name);
+      let sizeBytes = null;
+      let modifiedAt = null;
+      try {
+        const stat = deps.fs.statSync(fullPath);
+        sizeBytes = stat.size;
+        modifiedAt = stat.mtime.toISOString();
+      } catch {
+        // Skip unreadable stat metadata cleanly
+      }
+
+      items.push({
+        name: entry.name,
+        type: entry.isDirectory() ? 'folder' : 'file',
+        sizeBytes,
+        modifiedAt,
+      });
+
+      if (items.length >= 100) {
+        break;
+      }
+    }
+
+    const folderLabel = contract.allowedFolders[params.folderId].label;
+    const filterLabel = extFilter ? ` matching ${extFilter}` : '';
+    return createActionResult({
+      ok: true,
+      actionId: 'list_known_folder',
+      requestId,
+      status: 'executed',
+      message: `Found ${items.length} item${items.length === 1 ? '' : 's'}${filterLabel} in ${folderLabel}.`,
+      details: {
+        folderId: params.folderId,
+        folderPath,
+        extension: extFilter || null,
+        totalReturned: items.length,
+        items,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'list_known_folder',
+      requestId,
+      status: 'error',
+      message: `Failed to list folder: ${error.message}`,
+    });
+  }
+}
+
+async function handleCreateFolder({ requestId, params }, deps) {
+  const resolved = resolveSafeWorkspaceTarget(params.rootId, params.relativePath, deps);
+  if (!resolved.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'create_folder',
+      requestId,
+      status: 'rejected',
+      message: resolved.error,
+    });
+  }
+
+  try {
+    const alreadyExists = deps.existsSync(resolved.targetPath);
+    if (alreadyExists) {
+      const stat = deps.fs.statSync(resolved.targetPath);
+      if (!stat.isDirectory()) {
+        return createActionResult({
+          ok: false,
+          actionId: 'create_folder',
+          requestId,
+          status: 'error',
+          message: `Cannot create folder because a file already exists at ${resolved.targetPath}.`,
+        });
+      }
+    } else {
+      deps.fs.mkdirSync(resolved.targetPath, { recursive: true });
+    }
+
+    return createActionResult({
+      ok: true,
+      actionId: 'create_folder',
+      requestId,
+      status: 'executed',
+      message: alreadyExists
+        ? `Workspace folder ready: ${resolved.targetPath}`
+        : `Created workspace folder: ${resolved.targetPath}`,
+      details: {
+        rootId: params.rootId,
+        relativePath: params.relativePath,
+        folderPath: resolved.targetPath,
+        alreadyExisted: alreadyExists,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'create_folder',
+      requestId,
+      status: 'error',
+      message: `Failed to create folder: ${error.message}`,
+    });
+  }
+}
+
+async function handleWriteFile({ requestId, params, userApproved }, deps) {
+  const resolved = resolveSafeWorkspaceTarget(params.rootId, params.relativePath, deps);
+  if (!resolved.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'write_file',
+      requestId,
+      status: 'rejected',
+      message: resolved.error,
+    });
+  }
+
+  const fileExists = deps.existsSync(resolved.targetPath);
+  if (fileExists && (!params.overwrite || userApproved !== true)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'write_file',
+      requestId,
+      status: 'confirmation_required',
+      message: `File already exists at ${resolved.targetPath}. Explicit confirmation is required before overwriting it.`,
+      details: {
+        rootId: params.rootId,
+        relativePath: params.relativePath,
+        filePath: resolved.targetPath,
+        requiresOverwriteApproval: true,
+      },
+    });
+  }
+
+  try {
+    const parentDir = path.dirname(resolved.targetPath);
+    if (!deps.existsSync(parentDir)) {
+      deps.fs.mkdirSync(parentDir, { recursive: true });
+    }
+
+    const writeFlag = fileExists ? 'w' : 'wx';
+    deps.fs.writeFileSync(resolved.targetPath, params.content, {
+      encoding: 'utf8',
+      flag: writeFlag,
+    });
+
+    const bytesWritten = Buffer.byteLength(params.content, 'utf8');
+    const lineCount = params.content.split(/\r?\n/).length;
+
+    return createActionResult({
+      ok: true,
+      actionId: 'write_file',
+      requestId,
+      status: 'executed',
+      message: fileExists
+        ? `Overwrote and saved file: ${resolved.targetPath}`
+        : `Created and saved file: ${resolved.targetPath}`,
+      details: {
+        rootId: params.rootId,
+        relativePath: params.relativePath,
+        filePath: resolved.targetPath,
+        bytesWritten,
+        lineCount,
+        overwroteExisting: fileExists,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'write_file',
+      requestId,
+      status: 'error',
+      message: `Failed to write file: ${error.message}`,
+    });
+  }
+}
+
+async function handleReadFile({ requestId, params }, deps) {
+  const resolved = resolveSafeWorkspaceTarget(params.rootId, params.relativePath, deps);
+  if (!resolved.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'read_file',
+      requestId,
+      status: 'rejected',
+      message: resolved.error,
+    });
+  }
+
+  if (!deps.existsSync(resolved.targetPath)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'read_file',
+      requestId,
+      status: 'error',
+      message: `File does not exist: ${resolved.targetPath}`,
+    });
+  }
+
+  try {
+    const stat = deps.fs.statSync(resolved.targetPath);
+    if (!stat.isFile()) {
+      return createActionResult({
+        ok: false,
+        actionId: 'read_file',
+        requestId,
+        status: 'error',
+        message: `Target is not a file: ${resolved.targetPath}`,
+      });
+    }
+    if (stat.size > 524288) {
+      return createActionResult({
+        ok: false,
+        actionId: 'read_file',
+        requestId,
+        status: 'error',
+        message: 'File exceeds maximum readable size (512 KB).',
+      });
+    }
+
+    const content = deps.fs.readFileSync(resolved.targetPath, 'utf8');
+    return createActionResult({
+      ok: true,
+      actionId: 'read_file',
+      requestId,
+      status: 'executed',
+      message: `Read ${stat.size} bytes from ${resolved.targetPath}.`,
+      details: {
+        rootId: params.rootId,
+        relativePath: params.relativePath,
+        filePath: resolved.targetPath,
+        sizeBytes: stat.size,
+        content,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'read_file',
+      requestId,
+      status: 'error',
+      message: `Failed to read file: ${error.message}`,
+    });
+  }
+}
+
+async function handleVerifyFile({ requestId, params }, deps) {
+  const resolved = resolveSafeWorkspaceTarget(params.rootId, params.relativePath, deps);
+  if (!resolved.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'verify_file',
+      requestId,
+      status: 'rejected',
+      message: resolved.error,
+    });
+  }
+
+  if (!deps.existsSync(resolved.targetPath)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'verify_file',
+      requestId,
+      status: 'error',
+      message: `Verification failed: file not found at ${resolved.targetPath}.`,
+    });
+  }
+
+  try {
+    const stat = deps.fs.statSync(resolved.targetPath);
+    if (!stat.isFile()) {
+      return createActionResult({
+        ok: false,
+        actionId: 'verify_file',
+        requestId,
+        status: 'error',
+        message: `Verification failed: path is not a file (${resolved.targetPath}).`,
+      });
+    }
+
+    const content = deps.fs.readFileSync(resolved.targetPath, 'utf8');
+    if (params.expectedSnippet && !content.includes(params.expectedSnippet)) {
+      return createActionResult({
+        ok: false,
+        actionId: 'verify_file',
+        requestId,
+        status: 'error',
+        message: `Verification failed: saved file does not contain expected code snippet.`,
+        details: { filePath: resolved.targetPath, sizeBytes: stat.size },
+      });
+    }
+
+    const lineCount = content.split(/\r?\n/).length;
+    return createActionResult({
+      ok: true,
+      actionId: 'verify_file',
+      requestId,
+      status: 'executed',
+      message: `Verified saved file on disk (${stat.size} bytes, ${lineCount} lines): ${resolved.targetPath}`,
+      details: {
+        rootId: params.rootId,
+        relativePath: params.relativePath,
+        filePath: resolved.targetPath,
+        sizeBytes: stat.size,
+        lineCount,
+        verified: true,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'verify_file',
+      requestId,
+      status: 'error',
+      message: `Verification failed: ${error.message}`,
+    });
+  }
+}
+
+async function handleOpenInVscode({ requestId, params }, deps) {
+  const codeExe = deps.resolveAppExecutable('vscode');
+  if (!codeExe) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_in_vscode',
+      requestId,
+      status: 'error',
+      message: 'Visual Studio Code executable (Code.exe) was not found on this system.',
+    });
+  }
+
+  const args = [];
+  let workspacePath = null;
+  let filePath = null;
+
+  if (params.workspaceRelativePath) {
+    const wsResolved = resolveSafeWorkspaceTarget(params.rootId, params.workspaceRelativePath, deps);
+    if (!wsResolved.ok) {
+      return createActionResult({
+        ok: false,
+        actionId: 'open_in_vscode',
+        requestId,
+        status: 'rejected',
+        message: wsResolved.error,
+      });
+    }
+    workspacePath = wsResolved.targetPath;
+    args.push(workspacePath);
+  }
+
+  if (params.fileRelativePath) {
+    const fileResolved = resolveSafeWorkspaceTarget(params.rootId, params.fileRelativePath, deps);
+    if (!fileResolved.ok) {
+      return createActionResult({
+        ok: false,
+        actionId: 'open_in_vscode',
+        requestId,
+        status: 'rejected',
+        message: fileResolved.error,
+      });
+    }
+    if (!deps.existsSync(fileResolved.targetPath)) {
+      return createActionResult({
+        ok: false,
+        actionId: 'open_in_vscode',
+        requestId,
+        status: 'error',
+        message: `Cannot open missing file in VS Code: ${fileResolved.targetPath}`,
+      });
+    }
+    filePath = fileResolved.targetPath;
+    args.push('--goto', `${filePath}:1:1`);
+  }
+
+  try {
+    const launchInfo = await deps.spawnApp(codeExe, args);
+    return createActionResult({
+      ok: true,
+      actionId: 'open_in_vscode',
+      requestId,
+      status: 'executed',
+      message: filePath
+        ? `Opened ${path.basename(filePath)} in Visual Studio Code.`
+        : `Opened workspace in Visual Studio Code.`,
+      details: {
+        workspacePath,
+        filePath,
+        pid: launchInfo?.pid ?? null,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_in_vscode',
+      requestId,
+      status: 'error',
+      message: `Failed to open Visual Studio Code: ${error.message}`,
+    });
+  }
+}
+
+async function handleOpenFinancialApp({ requestId, params, userApproved }, deps) {
+  if (userApproved !== true) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_financial_app',
+      requestId,
+      status: 'denied',
+      message: 'Opening a financial application requires explicit user confirmation.',
+    });
+  }
+
+  const serviceMeta = FINANCIAL_APPS[params.serviceId];
+  try {
+    await deps.shell.openExternal(serviceMeta.url);
+    return createActionResult({
+      ok: true,
+      actionId: 'open_financial_app',
+      requestId,
+      status: 'executed',
+      message: `Opened ${serviceMeta.label} (${serviceMeta.url}) after explicit approval. Any payment or transfer still requires a separate confirmation.`,
+      details: {
+        serviceId: params.serviceId,
+        serviceLabel: serviceMeta.label,
+        url: serviceMeta.url,
+        kind: serviceMeta.kind,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_financial_app',
+      requestId,
+      status: 'error',
+      message: `Failed to open ${serviceMeta.label}: ${error.message}`,
+    });
+  }
+}
+
+async function handleAuthAction({ requestId, params, userApproved }, deps) {
+  if (userApproved !== true) {
+    return createActionResult({
+      ok: false,
+      actionId: 'auth_action',
+      requestId,
+      status: 'denied',
+      message: 'Authentication actions always require explicit user confirmation.',
+    });
+  }
+
+  const targetLabel = AUTH_TARGETS[params.targetId]?.label || params.targetUrl;
+  try {
+    await deps.shell.openExternal(params.targetUrl);
+    return createActionResult({
+      ok: true,
+      actionId: 'auth_action',
+      requestId,
+      status: 'executed',
+      message: `Opened trusted ${targetLabel} page (${params.authIntent}). Enter your password or OTP directly inside the trusted browser window; this session does not authorize other account actions.`,
+      details: {
+        targetId: params.targetId,
+        authIntent: params.authIntent,
+        url: params.targetUrl,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'auth_action',
+      requestId,
+      status: 'error',
+      message: `Failed to open trusted sign-in page for ${targetLabel}: ${error.message}`,
+    });
+  }
+}
+
+async function handleInitiatePayment({ requestId, params, userApproved }, deps) {
+  if (userApproved !== true) {
+    return createActionResult({
+      ok: false,
+      actionId: 'initiate_payment',
+      requestId,
+      status: 'denied',
+      message: 'Payment actions always require a separate explicit user confirmation.',
+    });
+  }
+
+  const serviceMeta = FINANCIAL_APPS[params.serviceId];
+  try {
+    await deps.shell.openExternal(serviceMeta.url);
+    return createActionResult({
+      ok: true,
+      actionId: 'initiate_payment',
+      requestId,
+      status: 'executed',
+      message: `Payment handoff approved for ${params.currency} ${params.amount} to ${params.recipient} via ${serviceMeta.label}. Complete UPI/PIN/OTP verification directly in ${serviceMeta.label}.`,
+      details: {
+        serviceId: params.serviceId,
+        serviceLabel: serviceMeta.label,
+        recipient: params.recipient,
+        amount: params.amount,
+        currency: params.currency,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'initiate_payment',
+      requestId,
+      status: 'error',
+      message: `Failed to open ${serviceMeta.label} for payment handoff: ${error.message}`,
+    });
+  }
+}
+
+async function handleDeleteFile({ requestId, params, userApproved }, deps) {
+  if (userApproved !== true) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_file',
+      requestId,
+      status: 'denied',
+      message: 'Deleting files always requires explicit user confirmation.',
+    });
+  }
+
+  const resolved = resolveSafeWorkspaceTarget(params.rootId, params.relativePath, deps);
+  if (!resolved.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_file',
+      requestId,
+      status: 'rejected',
+      message: resolved.error,
+    });
+  }
+
+  if (!deps.existsSync(resolved.targetPath)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_file',
+      requestId,
+      status: 'error',
+      message: `File does not exist: ${resolved.targetPath}`,
+    });
+  }
+
+  try {
+    const stat = deps.fs.lstatSync(resolved.targetPath);
+    if (!stat.isFile()) {
+      return createActionResult({
+        ok: false,
+        actionId: 'delete_file',
+        requestId,
+        status: 'rejected',
+        message: 'Only regular files can be deleted with delete_file.',
+      });
+    }
+
+    deps.fs.unlinkSync(resolved.targetPath);
+    return createActionResult({
+      ok: true,
+      actionId: 'delete_file',
+      requestId,
+      status: 'executed',
+      message: `Deleted file: ${resolved.targetPath}`,
+      details: {
+        rootId: params.rootId,
+        relativePath: params.relativePath,
+        filePath: resolved.targetPath,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_file',
+      requestId,
+      status: 'error',
+      message: `Failed to delete file: ${error.message}`,
+    });
+  }
+}
+
+const ACTION_HANDLERS = {
+  open_app: handleOpenApp,
+  open_url: handleOpenUrl,
+  open_known_folder: handleOpenKnownFolder,
+  list_known_folder: handleListKnownFolder,
+  create_folder: handleCreateFolder,
+  write_file: handleWriteFile,
+  read_file: handleReadFile,
+  verify_file: handleVerifyFile,
+  open_in_vscode: handleOpenInVscode,
+  open_financial_app: handleOpenFinancialApp,
+  auth_action: handleAuthAction,
+  initiate_payment: handleInitiatePayment,
+  delete_file: handleDeleteFile,
+};
+
+function isPermissionGrantedForAction(contract, classification, permissionPolicy, userApproved) {
+  if (classification.requiresConfirmation === true) {
+    return userApproved === true;
+  }
+  if (userApproved === true) {
+    return true;
+  }
+  if (classification.permissionCategory === 'normal') {
+    if (contract.settingsGroup === 'safeActions') {
+      return Boolean(permissionPolicy?.allowSafeActions);
+    }
+    if (contract.settingsGroup === 'workspaceFiles') {
+      return Boolean(permissionPolicy?.allowWorkspaceFiles);
+    }
+  }
+  return false;
+}
+
+async function executeDeviceAction(rawRequest, overrides = {}) {
+  const requestId =
+    rawRequest && typeof rawRequest.requestId === 'string' ? rawRequest.requestId : '';
+  const actionId =
+    rawRequest && typeof rawRequest.actionId === 'string' ? rawRequest.actionId : 'unknown';
+
+  const platform = overrides.platform || process.platform;
+  if (platform !== 'win32') {
+    return createActionResult({
+      ok: false,
+      actionId,
+      requestId,
+      status: 'rejected',
+      message: `Unsupported platform "${platform}". The Windows device agent runs only on win32.`,
+    });
+  }
+
+  const validation = validateActionRequest(rawRequest);
+  if (!validation.valid) {
+    return createActionResult({
+      ok: false,
+      actionId,
+      requestId,
+      status: 'rejected',
+      message: validation.error,
+    });
+  }
+
+  const { contract, classification, request } = validation;
+  const permissionPolicy = overrides.permissionPolicy || {
+    allowSafeActions: true,
+    allowWorkspaceFiles: true,
+  };
+  const userApproved = rawRequest?.userApproved === true;
+
+  if (!isPermissionGrantedForAction(contract, classification, permissionPolicy, userApproved)) {
+    return createActionResult({
+      ok: false,
+      actionId: request.actionId,
+      requestId: request.requestId,
+      status: 'confirmation_required',
+      message: classification.requiresConfirmation
+        ? `${classification.classificationReason} Explicit confirmation is required.`
+        : 'Permission for this normal action category is currently disabled in Settings; explicit confirmation is required.',
+      details: {
+        permissionCategory: classification.permissionCategory,
+        involvesMoney: classification.involvesMoney,
+        involvesSensitiveAuth: classification.involvesSensitiveAuth,
+        targetSummary: classification.targetSummary,
+      },
+    });
+  }
+
+  const handler = ACTION_HANDLERS[request.actionId];
+  if (!handler) {
+    return createActionResult({
+      ok: false,
+      actionId: request.actionId,
+      requestId: request.requestId,
+      status: 'rejected',
+      message: `No handler registered for action "${request.actionId}".`,
+    });
+  }
+
+  const deps = {
+    app: overrides.app,
+    shell: overrides.shell,
+    fs: overrides.fs || fs,
+    resolveAppExecutable: overrides.resolveAppExecutable || resolveAppExecutable,
+    spawnApp: overrides.spawnApp || defaultSpawnApp,
+    existsSync: overrides.existsSync || (overrides.fs ? overrides.fs.existsSync : fs.existsSync),
+    realpathSync:
+      overrides.realpathSync !== undefined
+        ? overrides.realpathSync
+        : overrides.fs
+          ? overrides.fs.realpathSync
+          : fs.realpathSync,
+  };
+
+  return handler(
+    {
+      requestId: request.requestId,
+      contract,
+      classification,
+      params: request.params,
+      userApproved,
+    },
+    deps,
+  );
+}
+
+module.exports = {
+  executeDeviceAction,
+  isPermissionGrantedForAction,
+  resolveAppExecutable,
+  resolveSafeWorkspaceTarget,
+};
