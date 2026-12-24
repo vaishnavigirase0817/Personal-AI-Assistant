@@ -8,6 +8,57 @@ const {
   validateActionRequest,
 } = require('../../../shared/actions.cjs');
 
+function executableExists(candidatePath) {
+  if (fs.existsSync(candidatePath)) {
+    return true;
+  }
+  try {
+    // Windows 11 Store app execution aliases (e.g. Microsoft\WindowsApps\mspaint.exe) use
+    // IO_REPARSE_TAG_APPEXECLINK where fs.existsSync returns false but lstatSync succeeds.
+    fs.lstatSync(candidatePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveAppOrWebTarget(targetId) {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const appData = process.env.APPDATA || '';
+  const startMenuPrograms = appData
+    ? path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+    : '';
+  const commonStartMenu = process.env.ProgramData
+    ? path.join(process.env.ProgramData, 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+    : '';
+
+  const nativeCandidates = {
+    whatsapp: [
+      localAppData ? path.join(localAppData, 'Microsoft', 'WindowsApps', 'WhatsApp.exe') : '',
+      localAppData ? path.join(localAppData, 'WhatsApp', 'WhatsApp.exe') : '',
+      startMenuPrograms ? path.join(startMenuPrograms, 'WhatsApp.lnk') : '',
+      commonStartMenu ? path.join(commonStartMenu, 'WhatsApp.lnk') : '',
+    ],
+    instagram: [
+      localAppData ? path.join(localAppData, 'Microsoft', 'WindowsApps', 'Instagram.exe') : '',
+      startMenuPrograms ? path.join(startMenuPrograms, 'Instagram.lnk') : '',
+      commonStartMenu ? path.join(commonStartMenu, 'Instagram.lnk') : '',
+    ],
+    chatgpt: [
+      localAppData ? path.join(localAppData, 'Microsoft', 'WindowsApps', 'ChatGPT.exe') : '',
+      localAppData ? path.join(localAppData, 'Programs', 'ChatGPT', 'ChatGPT.exe') : '',
+    ],
+  };
+
+  const candidates = (nativeCandidates[targetId] || []).filter(Boolean);
+  for (const candidate of candidates) {
+    if (executableExists(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function resolveAppExecutable(appId) {
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
@@ -15,10 +66,19 @@ function resolveAppExecutable(appId) {
   const localAppData = process.env.LOCALAPPDATA || '';
 
   const candidatesByApp = {
-    notepad: [path.join(systemRoot, 'System32', 'notepad.exe')],
-    calculator: [path.join(systemRoot, 'System32', 'calc.exe')],
+    notepad: [
+      path.join(systemRoot, 'System32', 'notepad.exe'),
+      localAppData ? path.join(localAppData, 'Microsoft', 'WindowsApps', 'notepad.exe') : '',
+    ],
+    calculator: [
+      path.join(systemRoot, 'System32', 'calc.exe'),
+      localAppData ? path.join(localAppData, 'Microsoft', 'WindowsApps', 'calc.exe') : '',
+    ],
     explorer: [path.join(systemRoot, 'explorer.exe')],
-    paint: [path.join(systemRoot, 'System32', 'mspaint.exe')],
+    paint: [
+      path.join(systemRoot, 'System32', 'mspaint.exe'),
+      localAppData ? path.join(localAppData, 'Microsoft', 'WindowsApps', 'mspaint.exe') : '',
+    ],
     chrome: [
       path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
       path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
@@ -36,7 +96,7 @@ function resolveAppExecutable(appId) {
 
   const candidates = (candidatesByApp[appId] || []).filter(Boolean);
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
+    if (executableExists(candidate)) {
       return candidate;
     }
   }
@@ -861,8 +921,91 @@ async function handleDeleteFile({ requestId, params, userApproved }, deps) {
   }
 }
 
+async function handleOpenAppOrWeb({ requestId, contract, params }, deps) {
+  const targetMeta = contract.allowedTargets[params.targetId];
+  const resolveNativeFn = deps.resolveAppOrWebTarget || resolveAppOrWebTarget;
+  const nativePath = resolveNativeFn(params.targetId);
+
+  if (nativePath) {
+    try {
+      if (nativePath.toLowerCase().endsWith('.lnk')) {
+        const openErr = await deps.shell.openPath(nativePath);
+        if (openErr) {
+          throw new Error(openErr);
+        }
+        return createActionResult({
+          ok: true,
+          actionId: 'open_app_or_web',
+          requestId,
+          status: 'executed',
+          message: `Opened ${targetMeta.label} desktop application.`,
+          details: {
+            targetId: params.targetId,
+            launchMethod: 'native_shortcut',
+            executablePath: nativePath,
+          },
+        });
+      }
+
+      const launchInfo = await deps.spawnApp(nativePath, []);
+      return createActionResult({
+        ok: true,
+        actionId: 'open_app_or_web',
+        requestId,
+        status: 'executed',
+        message: `${targetMeta.label} desktop application is opening.`,
+        details: {
+          targetId: params.targetId,
+          launchMethod: 'native_app',
+          executablePath: nativePath,
+          pid: launchInfo?.pid ?? null,
+        },
+      });
+    } catch {
+      // Fall through cleanly to official web fallback if desktop binary fails to launch
+    }
+  }
+
+  if (!targetMeta.fallbackUrl) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_app_or_web',
+      requestId,
+      status: 'error',
+      message: `${targetMeta.label} is not installed on this device and no web fallback is configured.`,
+      details: { targetId: params.targetId },
+    });
+  }
+
+  try {
+    await deps.shell.openExternal(targetMeta.fallbackUrl);
+    return createActionResult({
+      ok: true,
+      actionId: 'open_app_or_web',
+      requestId,
+      status: 'executed',
+      message: `${targetMeta.label} desktop app was not found locally; opened ${targetMeta.label} Web (${targetMeta.fallbackUrl}) in your default browser.`,
+      details: {
+        targetId: params.targetId,
+        launchMethod: 'browser_fallback',
+        fallbackUrl: targetMeta.fallbackUrl,
+      },
+    });
+  } catch (error) {
+    return createActionResult({
+      ok: false,
+      actionId: 'open_app_or_web',
+      requestId,
+      status: 'error',
+      message: `Failed to launch ${targetMeta.label}: ${error.message}`,
+      details: { targetId: params.targetId },
+    });
+  }
+}
+
 const ACTION_HANDLERS = {
   open_app: handleOpenApp,
+  open_app_or_web: handleOpenAppOrWeb,
   open_url: handleOpenUrl,
   open_known_folder: handleOpenKnownFolder,
   list_known_folder: handleListKnownFolder,
@@ -964,6 +1107,7 @@ async function executeDeviceAction(rawRequest, overrides = {}) {
     shell: overrides.shell,
     fs: overrides.fs || fs,
     resolveAppExecutable: overrides.resolveAppExecutable || resolveAppExecutable,
+    resolveAppOrWebTarget: overrides.resolveAppOrWebTarget || resolveAppOrWebTarget,
     spawnApp: overrides.spawnApp || defaultSpawnApp,
     existsSync: overrides.existsSync || (overrides.fs ? overrides.fs.existsSync : fs.existsSync),
     realpathSync:
@@ -990,5 +1134,6 @@ module.exports = {
   executeDeviceAction,
   isPermissionGrantedForAction,
   resolveAppExecutable,
+  resolveAppOrWebTarget,
   resolveSafeWorkspaceTarget,
 };

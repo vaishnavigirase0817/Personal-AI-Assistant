@@ -240,6 +240,27 @@ function validateOpenApp(params) {
   return { valid: true, params: { appId } };
 }
 
+function validateOpenAppOrWeb(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.open_app_or_web.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for open_app_or_web.' };
+  }
+
+  const rawTargetId = params.targetId;
+  if (typeof rawTargetId !== 'string' || !rawTargetId.trim()) {
+    return { valid: false, error: 'Parameter "targetId" must be a non-empty string.' };
+  }
+
+  const targetId = rawTargetId.trim().toLowerCase();
+  if (!Object.hasOwn(ACTION_CONTRACTS.open_app_or_web.allowedTargets, targetId)) {
+    return {
+      valid: false,
+      error: `Target "${rawTargetId}" is not in the allowlisted app-or-web targets.`,
+    };
+  }
+
+  return { valid: true, params: { targetId } };
+}
+
 function validateOpenUrl(params) {
   if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.open_url.allowedParams)) {
     return { valid: false, error: 'Unexpected parameters for open_url.' };
@@ -624,6 +645,7 @@ function validateDeleteFile(params) {
 
 const VALIDATORS = {
   open_app: validateOpenApp,
+  open_app_or_web: validateOpenAppOrWeb,
   open_url: validateOpenUrl,
   open_known_folder: validateOpenKnownFolder,
   list_known_folder: validateListKnownFolder,

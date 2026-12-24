@@ -45,6 +45,16 @@ const STOP_WORDS = new Set([
   'number',
   'is',
   'that',
+  'my',
+  'documents',
+  'desktop',
+  'downloads',
+  'folder',
+  'directory',
+  'open',
+  'it',
+  'vs',
+  'vscode',
 ]);
 
 export function extractExplicitFileName(instruction) {

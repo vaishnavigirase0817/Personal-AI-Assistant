@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantCore } from './components/AssistantCore.jsx';
 import { AuthScreen } from './components/AuthScreen.jsx';
 import { ChatArea } from './components/ChatArea.jsx';
+import { ModeSelectionScreen } from './components/ModeSelectionScreen.jsx';
 import { SettingsModal } from './components/SettingsModal.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
 import { TopBar } from './components/TopBar.jsx';
+import { VoiceWorkspace } from './components/VoiceWorkspace.jsx';
 import {
   buildUnsupportedInstructionMessage,
   createConversation,
@@ -16,7 +18,42 @@ import {
 } from './data/taskPlanner.js';
 import { createApiClient } from './services/apiClient.js';
 import { signOutUser, subscribeToAuthState } from './services/firebase.js';
+import { createTabChordTracker } from './utils/shortcuts.js';
 import './App.css';
+
+const DEFAULT_SHORTCUTS = {
+  inAppChordVoice: 'Tab+V',
+  inAppChordChat: 'Tab+C',
+  globalVoice: 'CommandOrControl+Shift+V',
+  globalChat: 'CommandOrControl+Shift+C',
+};
+
+function readLocalPreferredMode(uid) {
+  if (!uid || typeof window === 'undefined' || !window.localStorage) {
+    return null;
+  }
+  try {
+    const val = window.localStorage.getItem(`astrix:mode:${uid}`);
+    return val === 'voice' || val === 'chat' ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalPreferredMode(uid, mode) {
+  if (!uid || typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    if (mode === 'voice' || mode === 'chat') {
+      window.localStorage.setItem(`astrix:mode:${uid}`, mode);
+    } else {
+      window.localStorage.removeItem(`astrix:mode:${uid}`);
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 const DEFAULT_PERMISSIONS = {
   allowSafeActions: true,
@@ -94,16 +131,27 @@ function App() {
   const [status, setStatus] = useState('Idle');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [assistantName, setAssistantName] = useState('Personal AI');
+  const [assistantName, setAssistantName] = useState('ASTRIX');
   const [reducedMotion, setReducedMotion] = useState(false);
   const [permissions, setPermissions] = useState(DEFAULT_PERMISSIONS);
+  const [activeMode, setActiveMode] = useState('select'); // 'select' | 'voice' | 'chat'
+  const [preferredMode, setPreferredMode] = useState(null); // 'voice' | 'chat' | null
+  const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
+  const [shortcuts, setShortcuts] = useState(DEFAULT_SHORTCUTS);
 
   const timersRef = useRef([]);
   const activeUidRef = useRef(null);
+  const assistantNameDebounceRef = useRef(null);
+  const assistantNameSeqRef = useRef(0);
+  const preferencesSeqRef = useRef(0);
 
   const clearPendingTimers = useCallback(() => {
     timersRef.current.forEach((timerId) => clearTimeout(timerId));
     timersRef.current = [];
+    if (assistantNameDebounceRef.current) {
+      clearTimeout(assistantNameDebounceRef.current);
+      assistantNameDebounceRef.current = null;
+    }
   }, []);
 
   const syncElectronPermissions = useCallback(async (nextPolicy) => {
@@ -113,6 +161,30 @@ function App() {
         await desktopApi.updatePermissions(nextPolicy);
       } catch {
         // Ignore when running outside Electron
+      }
+    }
+  }, []);
+
+  const syncElectronSession = useCallback(async (firebaseUser) => {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (!desktopApi || typeof desktopApi.authorizeSession !== 'function') {
+      return;
+    }
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      await desktopApi.authorizeSession(idToken);
+    } catch {
+      // Main process remains locked if token verification fails
+    }
+  }, []);
+
+  const clearElectronSession = useCallback(async () => {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (desktopApi && typeof desktopApi.clearSession === 'function') {
+      try {
+        await desktopApi.clearSession();
+      } catch {
+        // Ignore outside Electron
       }
     }
   }, []);
@@ -127,12 +199,16 @@ function App() {
     setInputValue('');
     setStatus('Idle');
     setIsSettingsOpen(false);
-    setAssistantName('Personal AI');
+    setAssistantName('ASTRIX');
     setReducedMotion(false);
     setPermissions(DEFAULT_PERMISSIONS);
+    setActiveMode('select');
+    setPreferredMode(null);
+    setWakeWordEnabled(false);
+    setShortcuts(DEFAULT_SHORTCUTS);
     setBackendNotice('');
-    syncElectronPermissions(DEFAULT_PERMISSIONS);
-  }, [clearPendingTimers, syncElectronPermissions]);
+    clearElectronSession();
+  }, [clearElectronSession, clearPendingTimers]);
 
   const handleSessionExpired = useCallback(async () => {
     setSessionNotice('Your session expired. Please sign in again.');
@@ -199,10 +275,40 @@ function App() {
         }
         const prefs = prefRes.preferences;
         if (prefs?.assistantSettings?.assistantName) {
-          setAssistantName(prefs.assistantSettings.assistantName);
+          setAssistantName(
+            prefs.assistantSettings.assistantName === 'Personal AI'
+              ? 'ASTRIX'
+              : prefs.assistantSettings.assistantName,
+          );
+        }
+        if (prefs?.voiceSettings) {
+          setWakeWordEnabled(Boolean(prefs.voiceSettings.wakeWordEnabled));
         }
         if (prefs?.interfaceSettings) {
           setReducedMotion(Boolean(prefs.interfaceSettings.reducedMotion));
+          const serverPreferred = prefs.interfaceSettings.preferredMode;
+          const resolvedPreferred =
+            serverPreferred === 'voice' || serverPreferred === 'chat'
+              ? serverPreferred
+              : readLocalPreferredMode(firebaseUser.uid);
+          setPreferredMode(resolvedPreferred);
+          setActiveMode(resolvedPreferred || 'select');
+
+          if (prefs.interfaceSettings.shortcuts) {
+            const loadedShortcuts = {
+              ...DEFAULT_SHORTCUTS,
+              ...prefs.interfaceSettings.shortcuts,
+            };
+            setShortcuts(loadedShortcuts);
+            const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+            if (desktopApi && typeof desktopApi.updateShortcuts === 'function') {
+              desktopApi.updateShortcuts(loadedShortcuts).catch(() => {});
+            }
+          }
+        } else {
+          const fallbackPreferred = readLocalPreferredMode(firebaseUser.uid);
+          setPreferredMode(fallbackPreferred);
+          setActiveMode(fallbackPreferred || 'select');
         }
         if (prefs?.permissionSettings) {
           const enforcedPolicy = {
@@ -278,13 +384,16 @@ function App() {
         setBackendNotice(
           `Backend API unavailable (${error.message}). Conversations will stay local to this session until the backend server is running.`,
         );
+        const fallbackMode = readLocalPreferredMode(firebaseUser.uid);
+        setPreferredMode(fallbackMode);
+        setActiveMode(fallbackMode || 'select');
       }
     },
     [apiClient, registerCurrentDevice, syncElectronPermissions],
   );
 
   useEffect(() => {
-    const unsubscribe = subscribeToAuthState((firebaseUser) => {
+    const unsubscribe = subscribeToAuthState(async (firebaseUser) => {
       if (!firebaseUser) {
         clearUserScopedState();
         setAuthStatus('unauthenticated');
@@ -292,6 +401,7 @@ function App() {
       }
 
       setAuthStatus('authenticated');
+      await syncElectronSession(firebaseUser);
       if (activeUidRef.current !== firebaseUser.uid) {
         activeUidRef.current = firebaseUser.uid;
         hydrateAuthenticatedUser(firebaseUser);
@@ -302,12 +412,53 @@ function App() {
       unsubscribe();
       clearPendingTimers();
     };
-  }, [clearPendingTimers, clearUserScopedState, hydrateAuthenticatedUser]);
+  }, [clearPendingTimers, clearUserScopedState, hydrateAuthenticatedUser, syncElectronSession]);
 
   const activeConversation =
     conversations.find((item) => item.id === activeConversationId) || conversations[0] || null;
 
-  const effectiveAssistantName = assistantName.trim() || 'Personal AI';
+  const effectiveAssistantName = assistantName.trim() || 'ASTRIX';
+
+  const switchMode = useCallback((nextMode) => {
+    if (nextMode === 'voice' || nextMode === 'chat' || nextMode === 'select') {
+      setActiveMode(nextMode);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return undefined;
+    }
+
+    const chordTracker = createTabChordTracker({
+      onSwitchMode: (mode) => switchMode(mode),
+    });
+
+    const onKeyDown = (event) => chordTracker.handleKeyDown(event);
+    const onKeyUp = (event) => chordTracker.handleKeyUp(event);
+    const onBlur = () => chordTracker.reset();
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    const unsubscribeIpc =
+      desktopApi && typeof desktopApi.onModeShortcut === 'function'
+        ? desktopApi.onModeShortcut((payload) => {
+            if (payload?.mode === 'voice' || payload?.mode === 'chat') {
+              switchMode(payload.mode);
+            }
+          })
+        : () => {};
+
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+      unsubscribeIpc();
+    };
+  }, [authStatus, switchMode]);
 
   function updatePlanInConversation(conversationId, messageId, updater) {
     setConversations((prev) =>
@@ -544,7 +695,7 @@ function App() {
       const replyTime = formatTime();
       const assistantMessageId = `msg-${Date.now()}-assistant`;
 
-      if (!planned || planned.kind === 'blocked') {
+      if (!planned || planned.kind === 'blocked' || planned.kind === 'clarification') {
         const replyContent = planned
           ? planned.summary
           : buildUnsupportedInstructionMessage(sanitizedText);
@@ -733,15 +884,18 @@ function App() {
     });
   }
 
-  function handleClearChat() {
+  async function handleClearChat() {
     if (!activeConversation) {
       return;
     }
+    const targetConv = activeConversation;
+    const capturedUid = activeUidRef.current;
     clearPendingTimers();
     setStatus('Idle');
+
     setConversations((prev) =>
       prev.map((conv) =>
-        conv.id === activeConversation.id
+        conv.id === targetConv.id
           ? {
               ...conv,
               title: 'Current Session',
@@ -752,6 +906,18 @@ function App() {
           : conv,
       ),
     );
+
+    if (!targetConv.localOnly) {
+      try {
+        await apiClient.clearConversationMessages(targetConv.id);
+      } catch (error) {
+        if (activeUidRef.current === capturedUid) {
+          setBackendNotice(
+            `Could not clear cloud conversation history (${error.message}). Previous messages may reappear when reloading.`,
+          );
+        }
+      }
+    }
   }
 
   async function handleSaveProfile(updates) {
@@ -771,6 +937,8 @@ function App() {
   }
 
   async function handleUpdatePermissions(nextPermissions) {
+    const capturedUid = activeUidRef.current;
+    const requestSeq = ++preferencesSeqRef.current;
     const enforced = {
       allowSafeActions: Boolean(nextPermissions.allowSafeActions),
       allowWorkspaceFiles: Boolean(nextPermissions.allowWorkspaceFiles),
@@ -782,33 +950,175 @@ function App() {
     syncElectronPermissions(enforced);
 
     try {
-      await apiClient.updatePreferences({ permissionSettings: enforced });
+      const res = await apiClient.updatePreferences({ permissionSettings: enforced });
+      if (
+        activeUidRef.current === capturedUid &&
+        requestSeq === preferencesSeqRef.current &&
+        res?.preferences?.permissionSettings
+      ) {
+        setPermissions(res.preferences.permissionSettings);
+      }
     } catch {
       // Keep local policy when backend offline
     }
   }
 
-  async function handleChangeAssistantName(nextName) {
+  function handleChangeAssistantName(nextName) {
     setAssistantName(nextName);
+    if (assistantNameDebounceRef.current) {
+      clearTimeout(assistantNameDebounceRef.current);
+      assistantNameDebounceRef.current = null;
+    }
+
+    const capturedUid = activeUidRef.current;
+    if (!capturedUid) {
+      return;
+    }
+
+    const requestSeq = ++assistantNameSeqRef.current;
+    const sanitizedName = nextName.trim() || 'Personal AI';
+
+    assistantNameDebounceRef.current = setTimeout(async () => {
+      assistantNameDebounceRef.current = null;
+      if (activeUidRef.current !== capturedUid || requestSeq !== assistantNameSeqRef.current) {
+        return;
+      }
+      try {
+        await apiClient.updatePreferences({
+          assistantSettings: { assistantName: sanitizedName },
+        });
+      } catch {
+        // Ignore stale or offline preference write failures
+      }
+    }, 450);
+  }
+
+  async function handleToggleReducedMotion() {
+    const capturedUid = activeUidRef.current;
+    const requestSeq = ++preferencesSeqRef.current;
+    const nextValue = !reducedMotion;
+    setReducedMotion(nextValue);
+    try {
+      const res = await apiClient.updatePreferences({
+        interfaceSettings: { theme: 'light', reducedMotion: nextValue },
+      });
+      if (
+        activeUidRef.current === capturedUid &&
+        requestSeq === preferencesSeqRef.current &&
+        res?.preferences?.interfaceSettings
+      ) {
+        setReducedMotion(Boolean(res.preferences.interfaceSettings.reducedMotion));
+      }
+    } catch {
+      // Ignore when offline
+    }
+  }
+
+  async function handleSelectInitialMode(chosenMode, remember) {
+    setActiveMode(chosenMode);
+    if (!remember) {
+      return;
+    }
+    setPreferredMode(chosenMode);
+    writeLocalPreferredMode(activeUidRef.current, chosenMode);
     try {
       await apiClient.updatePreferences({
-        assistantSettings: { assistantName: nextName.trim() || 'Personal AI' },
+        interfaceSettings: {
+          theme: 'light',
+          reducedMotion,
+          preferredMode: chosenMode,
+        },
+      });
+    } catch {
+      // Keep local preference when backend is offline
+    }
+  }
+
+  async function handleChangePreferredMode(nextPreferredMode) {
+    setPreferredMode(nextPreferredMode);
+    writeLocalPreferredMode(activeUidRef.current, nextPreferredMode);
+    if (nextPreferredMode === 'voice' || nextPreferredMode === 'chat') {
+      setActiveMode(nextPreferredMode);
+    }
+    try {
+      await apiClient.updatePreferences({
+        interfaceSettings: {
+          theme: 'light',
+          reducedMotion,
+          preferredMode: nextPreferredMode,
+        },
       });
     } catch {
       // Ignore when offline
     }
   }
 
-  async function handleToggleReducedMotion() {
-    const nextValue = !reducedMotion;
-    setReducedMotion(nextValue);
+  async function handleToggleWakeWord() {
+    const nextValue = !wakeWordEnabled;
+    setWakeWordEnabled(nextValue);
     try {
       await apiClient.updatePreferences({
-        interfaceSettings: { theme: 'light', reducedMotion: nextValue },
+        voiceSettings: {
+          enabled: nextValue,
+          wakeWordEnabled: nextValue,
+          preferredLocale: 'en-US',
+        },
       });
     } catch {
       // Ignore when offline
     }
+  }
+
+  async function handleSaveShortcuts(nextShortcuts) {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (desktopApi && typeof desktopApi.updateShortcuts === 'function') {
+      const electronRes = await desktopApi.updateShortcuts(nextShortcuts);
+      if (!electronRes?.ok) {
+        return electronRes;
+      }
+      const normalized = {
+        ...DEFAULT_SHORTCUTS,
+        ...electronRes.shortcuts,
+      };
+      setShortcuts(normalized);
+      try {
+        await apiClient.updatePreferences({
+          interfaceSettings: {
+            theme: 'light',
+            reducedMotion,
+            preferredMode,
+            shortcuts: normalized,
+          },
+        });
+      } catch {
+        // Offline preference sync is non-fatal
+      }
+      return { ok: true, shortcuts: normalized };
+    }
+
+    const normalized = {
+      ...DEFAULT_SHORTCUTS,
+      ...nextShortcuts,
+    };
+    setShortcuts(normalized);
+    try {
+      await apiClient.updatePreferences({
+        interfaceSettings: {
+          theme: 'light',
+          reducedMotion,
+          preferredMode,
+          shortcuts: normalized,
+        },
+      });
+    } catch {
+      // Offline non-fatal
+    }
+    return { ok: true, shortcuts: normalized };
+  }
+
+  function handleCancelExecution() {
+    clearPendingTimers();
+    setStatus('Idle');
   }
 
   async function handleLogout() {
@@ -821,13 +1131,94 @@ function App() {
     return (
       <div className="auth-loading">
         <AssistantCore status="Thinking" compact={false} />
-        <p className="auth-loading__text">Verifying your Personal AI Assistant session...</p>
+        <p className="auth-loading__text">Verifying your ASTRIX session...</p>
       </div>
     );
   }
 
   if (authStatus !== 'authenticated') {
     return <AuthScreen sessionNotice={sessionNotice} />;
+  }
+
+  const latestAssistantMessage =
+    [...(activeConversation?.messages || [])]
+      .reverse()
+      .find((item) => item.role !== 'user') || null;
+  const hasDesktopBridge = typeof window !== 'undefined' && Boolean(window.desktopAPI);
+
+  const settingsModalElement = (
+    <SettingsModal
+      isOpen={isSettingsOpen}
+      userProfile={userProfile}
+      devices={devices}
+      assistantName={assistantName}
+      status={status}
+      reducedMotion={reducedMotion}
+      permissions={permissions}
+      preferredMode={preferredMode}
+      wakeWordEnabled={wakeWordEnabled}
+      shortcuts={shortcuts}
+      onClose={() => setIsSettingsOpen(false)}
+      onSaveProfile={handleSaveProfile}
+      onRegisterCurrentDevice={registerCurrentDevice}
+      onUnregisterDevice={handleUnregisterDevice}
+      onChangeAssistantName={handleChangeAssistantName}
+      onChangeStatus={(nextStatus) => {
+        clearPendingTimers();
+        setStatus(nextStatus);
+      }}
+      onToggleReducedMotion={handleToggleReducedMotion}
+      onUpdatePermissions={handleUpdatePermissions}
+      onChangePreferredMode={handleChangePreferredMode}
+      onToggleWakeWord={handleToggleWakeWord}
+      onSaveShortcuts={handleSaveShortcuts}
+      onClearChat={handleClearChat}
+      onLogout={handleLogout}
+    />
+  );
+
+  if (activeMode === 'select') {
+    return (
+      <>
+        <ModeSelectionScreen
+          userProfile={userProfile}
+          lastSelectedMode={preferredMode}
+          shortcuts={shortcuts}
+          reducedMotion={reducedMotion}
+          onSelectMode={handleSelectInitialMode}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+          onLogout={handleLogout}
+        />
+        {settingsModalElement}
+      </>
+    );
+  }
+
+  if (activeMode === 'voice') {
+    return (
+      <>
+        <VoiceWorkspace
+          assistantName={effectiveAssistantName}
+          status={status}
+          wakeWordEnabled={wakeWordEnabled}
+          preferredLocale="en-US"
+          reducedMotion={reducedMotion}
+          activeExecutionMessage={latestAssistantMessage}
+          shortcuts={shortcuts}
+          hasDesktopBridge={hasDesktopBridge}
+          backendNotice={backendNotice}
+          onExecuteInstruction={(cmd) => sendTextMessage(cmd)}
+          onCancelExecution={handleCancelExecution}
+          onApproveStep={handleApproveStep}
+          onDenyStep={handleDenyStep}
+          onSwitchToChat={() => switchMode('chat')}
+          onBackToModeSelect={() => switchMode('select')}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+          onLogout={handleLogout}
+        />
+        {settingsModalElement}
+      </>
+    );
   }
 
   return (
@@ -850,11 +1241,14 @@ function App() {
 
       <div className="main-column">
         <TopBar
-          conversationTitle={activeConversation?.title || 'Current Session'}
+          conversationTitle={activeConversation?.title || 'Current Automation'}
           status={status}
           hasMessages={(activeConversation?.messages || []).length > 0}
           isSidebarCollapsed={isSidebarCollapsed}
+          shortcuts={shortcuts}
           onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
+          onSwitchToVoice={() => switchMode('voice')}
+          onOpenModeSelect={() => switchMode('select')}
           onClearChat={handleClearChat}
           onOpenSettings={() => setIsSettingsOpen(true)}
         />
@@ -865,12 +1259,20 @@ function App() {
           </div>
         )}
 
+        {!hasDesktopBridge && (
+          <div className="backend-banner" role="status">
+            Browser Preview Mode: Cloud UI and planning are active, while local Windows device
+            execution requires the Electron desktop application.
+          </div>
+        )}
+
         <ChatArea
           assistantName={effectiveAssistantName}
           messages={activeConversation?.messages || []}
           status={status}
           inputValue={inputValue}
           reducedMotion={reducedMotion}
+          shortcuts={shortcuts}
           onInputChange={setInputValue}
           onSendMessage={() => sendTextMessage(inputValue)}
           onSelectPrompt={(prompt) => sendTextMessage(prompt)}
@@ -879,28 +1281,7 @@ function App() {
         />
       </div>
 
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        userProfile={userProfile}
-        devices={devices}
-        assistantName={assistantName}
-        status={status}
-        reducedMotion={reducedMotion}
-        permissions={permissions}
-        onClose={() => setIsSettingsOpen(false)}
-        onSaveProfile={handleSaveProfile}
-        onRegisterCurrentDevice={registerCurrentDevice}
-        onUnregisterDevice={handleUnregisterDevice}
-        onChangeAssistantName={handleChangeAssistantName}
-        onChangeStatus={(nextStatus) => {
-          clearPendingTimers();
-          setStatus(nextStatus);
-        }}
-        onToggleReducedMotion={handleToggleReducedMotion}
-        onUpdatePermissions={handleUpdatePermissions}
-        onClearChat={handleClearChat}
-        onLogout={handleLogout}
-      />
+      {settingsModalElement}
     </div>
   );
 }

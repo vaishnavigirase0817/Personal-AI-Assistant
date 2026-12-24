@@ -69,6 +69,13 @@ export function sanitizeUserMessageForDisplay(text) {
   return text.replace(CLIENT_SECRET_PATTERN, (_match, label) => `${label}: [REDACTED_SECRET]`);
 }
 
+export function stripWakePhrase(text) {
+  if (typeof text !== 'string') {
+    return '';
+  }
+  return text.replace(/^(?:hey\s+)?astrix[\s,:-]+/i, '').trim();
+}
+
 function createStep({
   stepId,
   actionId,
@@ -235,7 +242,8 @@ function detectUnsupportedIntent(text) {
 }
 
 export function buildExecutionPlan(rawInput) {
-  const text = sanitizeUserMessageForDisplay(rawInput).trim();
+  const sanitized = sanitizeUserMessageForDisplay(rawInput).trim();
+  const text = stripWakePhrase(sanitized) || sanitized;
   const lower = text.toLowerCase();
 
   const unsupportedReason = detectUnsupportedIntent(text);
@@ -247,22 +255,49 @@ export function buildExecutionPlan(rawInput) {
     };
   }
 
-  // Category D / B: Payment / money transfer requests (always require separate explicit confirmation)
+  // Category D / B: Payment / money transfer requests (never invent missing payment details)
+  const lowerWithoutAppPayName = lower.replace(/\b(?:google|g)\s+pay\b/g, ' ');
   const paymentKeyword = /\b(pay|send\s+money|transfer|make\s+(?:a\s+)?payment|purchase|buy)\b/i.test(
-    lower,
+    lowerWithoutAppPayName,
   );
   const financialServiceId = detectFinancialServiceId(text);
   if (paymentKeyword) {
-    const serviceId = financialServiceId || 'phonepe';
-    const serviceMeta = FINANCIAL_APPS[serviceId];
-    const amountMatch = text.match(/(?:rs\.?|inr|usd|\$|₹)?\s*([0-9]+(?:\.[0-9]{1,2})?)/i);
-    const amount = amountMatch ? Number(amountMatch[1]) : 100;
-    const recipientMatch = text.match(/\bto\s+([A-Za-z][A-Za-z0-9 ._-]{0,40})(?=\s+(?:via|using|on|through|for|$))/i);
-    const recipient = recipientMatch ? recipientMatch[1].trim() : 'Specified Recipient';
+    const amountMatch = text.match(
+      /(?:(?:rs\.?|inr|usd|\$|₹)\s*([0-9]+(?:\.[0-9]{1,2})?)|(?:^|\s)([0-9]+(?:\.[0-9]{1,2})?)(?=\s*(?:rs\.?|inr|usd|rupees?|dollars?)\b|\s|$|[.,]))/i,
+    );
+    const parsedAmount = amountMatch ? Number(amountMatch[1] || amountMatch[2]) : null;
+    const recipientMatch = text.match(
+      /\bto\s+([A-Za-z][A-Za-z0-9 ._-]{0,40}?)(?=\s+(?:via|using|on|through|for)\b|$)/i,
+    );
+    const recipient = recipientMatch ? recipientMatch[1].trim() : '';
     const currency = /\$|usd/i.test(text) ? 'USD' : 'INR';
 
+    const missingPaymentFields = [];
+    if (!financialServiceId) {
+      missingPaymentFields.push('payment app (e.g., PhonePe, Google Pay, Paytm, BHIM, or PayPal)');
+    }
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      missingPaymentFields.push('exact amount');
+    }
+    if (!recipient) {
+      missingPaymentFields.push('recipient');
+    }
+
+    if (missingPaymentFields.length > 0) {
+      return {
+        kind: 'clarification',
+        title: 'Payment Clarification Needed',
+        summary: `Please clarify the ${missingPaymentFields.join(', ')} before preparing a payment action. Separate explicit confirmation will still be required, and you must never enter PINs, CVVs, or OTPs in chat.`,
+        steps: [],
+      };
+    }
+
+    const serviceId = financialServiceId;
+    const serviceMeta = FINANCIAL_APPS[serviceId];
+    const amount = parsedAmount;
+
     const steps = [];
-    const wantsOpenAppFirst = /\bopen\b/i.test(lower) && Boolean(financialServiceId);
+    const wantsOpenAppFirst = /\bopen\b/i.test(lower);
     if (wantsOpenAppFirst) {
       steps.push(
         createStep({
@@ -303,9 +338,21 @@ export function buildExecutionPlan(rawInput) {
     };
   }
 
-  // Category B: Opening a recognized financial application (e.g. PhonePe, Google Pay, Paytm, banking)
+  // Category B: Opening a recognized financial application (never guess an unspecified financial app)
   if (financialServiceId || /\b(upi|banking\s+app|bank\s+app|financial\s+app)\b/i.test(lower)) {
-    const serviceId = financialServiceId || 'phonepe';
+    if (!financialServiceId) {
+      const supportedApps = Object.values(FINANCIAL_APPS)
+        .map((item) => item.label)
+        .join(', ');
+      return {
+        kind: 'clarification',
+        title: 'Financial App Clarification Needed',
+        summary: `Please specify which financial application you want to open (${supportedApps}). Opening any financial app requires explicit confirmation.`,
+        steps: [],
+      };
+    }
+
+    const serviceId = financialServiceId;
     const serviceMeta = FINANCIAL_APPS[serviceId];
     return {
       kind: 'plan',
@@ -324,7 +371,7 @@ export function buildExecutionPlan(rawInput) {
     };
   }
 
-  // Category C: Authentication, login, or account security actions
+  // Category C: Authentication, login, or account security actions (never guess an unspecified account)
   const authKeyword =
     /\b(log\s*in|login|sign\s*in|signin|authenticate|authentication|account\s+security|2fa|two[- ]factor|change\s+password)\b/i.test(
       lower,
@@ -354,15 +401,17 @@ export function buildExecutionPlan(rawInput) {
       };
       targetDisplay = explicitUrlMatch[0];
     } else {
-      params = {
-        targetId: 'google',
-        authIntent,
-        targetUrl:
-          authIntent === 'security_settings'
-            ? AUTH_TARGETS.google.securityUrl
-            : AUTH_TARGETS.google.loginUrl,
+      const supportedTargets = Object.values(AUTH_TARGETS)
+        .map((item) => item.label)
+        .join(', ');
+      return {
+        kind: 'clarification',
+        title: 'Account Target Clarification Needed',
+        summary: `Please specify which account or HTTPS website you want to ${
+          authIntent === 'security_settings' ? 'review security settings for' : 'sign in to'
+        } (${supportedTargets}, or an https:// URL). Confirmation will be required, and you should never enter passwords, PINs, or OTPs into chat.`,
+        steps: [],
       };
-      targetDisplay = `${AUTH_TARGETS.google.label} (${params.targetUrl})`;
     }
 
     return {
@@ -565,10 +614,33 @@ export function buildExecutionPlan(rawInput) {
     };
   }
 
-  // Category A: Browser + Search / URL workflows (with URL risk inspection)
+  // Category A: Browser + Search / URL / App-or-Web workflows (with URL risk inspection)
   const explicitUrlMatch = text.match(/https?:\/\/[^\s]+/i);
-  const searchMatch = text.match(/search(?:\s+for)?\s+(.+)$/i);
+  const searchMatch = text.match(
+    /search(?:\s+for)?(?:\s+information\s+about|\s+about)?\s+(.+)$/i,
+  );
   const appId = detectAppId(text);
+
+  const appOrWebTargets = ACTION_CONTRACTS.open_app_or_web?.allowedTargets || {};
+  for (const [targetId, targetMeta] of Object.entries(appOrWebTargets)) {
+    if (new RegExp(`\\b${targetId}\\b`, 'i').test(lower)) {
+      return {
+        kind: 'plan',
+        title: `Open ${targetMeta.label}`,
+        summary: `Checking local ${targetMeta.label} app availability, or opening ${targetMeta.fallbackUrl} in browser.`,
+        steps: [
+          createStep({
+            stepId: 'step-1',
+            actionId: 'open_app_or_web',
+            label: `Open ${targetMeta.label} (app or web)`,
+            params: { targetId },
+            targetDisplay: `${targetMeta.label} (${targetMeta.fallbackUrl})`,
+            summary: `Launch installed ${targetMeta.label} app on Windows or fall back to ${targetMeta.fallbackUrl}`,
+          }),
+        ],
+      };
+    }
+  }
 
   if (searchMatch && searchMatch[1].trim()) {
     const query = searchMatch[1].trim();

@@ -39,7 +39,7 @@ export function Sidebar({
           {!isCollapsed && (
             <div className="brand__text">
               <span className="brand__name">{assistantName}</span>
-              <span className="brand__tag">Desktop Core</span>
+              <span className="brand__tag">Automation Core</span>
             </div>
           )}
         </div>
@@ -66,18 +66,18 @@ export function Sidebar({
           type="button"
           className="new-chat-btn"
           onClick={onNewConversation}
-          title="New conversation"
+          title="New task run"
         >
           <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="2">
             <path strokeLinecap="round" strokeLinejoin="round" d="M12 5v14M5 12h14" />
           </svg>
-          {!isCollapsed && <span>New Conversation</span>}
+          {!isCollapsed && <span>New Task Run</span>}
         </button>
       </div>
 
       {!isCollapsed && (
         <div className="sidebar__history">
-          <div className="sidebar__section-label">Chat History</div>
+          <div className="sidebar__section-label">Task History</div>
           <ul className="history-list">
             {conversations.map((conversation) => {
               const isActive = conversation.id === activeConversationId;
@@ -85,7 +85,7 @@ export function Sidebar({
               const previewText =
                 lastMessage?.content ||
                 conversation.lastMessagePreview ||
-                'Ready for new prompt';
+                'Ready for task command';
 
               return (
                 <li key={conversation.id} className="history-row">

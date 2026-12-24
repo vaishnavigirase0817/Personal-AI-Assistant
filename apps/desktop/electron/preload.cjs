@@ -3,10 +3,33 @@ const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld(
   'desktopAPI',
   Object.freeze({
-    appName: 'Personal AI Assistant',
+    appName: 'ASTRIX',
     platform: process.platform,
     getDeviceIdentity: () => ipcRenderer.invoke('assistant:get-device-identity'),
     startGoogleSignIn: (clientId) => ipcRenderer.invoke('assistant:google-signin', { clientId }),
+    authorizeSession: (idToken) =>
+      ipcRenderer.invoke('assistant:authorize-session', {
+        idToken: typeof idToken === 'string' ? idToken : '',
+      }),
+    clearSession: () => ipcRenderer.invoke('assistant:clear-session'),
+    getShortcuts: () => ipcRenderer.invoke('assistant:get-shortcuts'),
+    updateShortcuts: (shortcuts) => {
+      if (!shortcuts || typeof shortcuts !== 'object' || Array.isArray(shortcuts)) {
+        return Promise.reject(new Error('Shortcuts payload must be a plain object.'));
+      }
+      return ipcRenderer.invoke('assistant:update-shortcuts', {
+        globalVoice: typeof shortcuts.globalVoice === 'string' ? shortcuts.globalVoice : '',
+        globalChat: typeof shortcuts.globalChat === 'string' ? shortcuts.globalChat : '',
+      });
+    },
+    onModeShortcut: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:mode-shortcut', listener);
+      return () => ipcRenderer.removeListener('assistant:mode-shortcut', listener);
+    },
     getPermissions: () => ipcRenderer.invoke('assistant:get-permissions'),
     updatePermissions: (permissions) => {
       if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) {

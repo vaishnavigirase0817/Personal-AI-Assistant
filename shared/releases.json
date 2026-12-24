@@ -1,0 +1,144 @@
+{
+  "productName": "ASTRIX",
+  "tagline": "AI-Powered Device Automation Platform",
+  "publisher": "ASTRIX (Personal-AI-Assistant)",
+  "repositoryUrl": "https://github.com/vaishnavigirase0817/Personal-AI-Assistant",
+  "releasesPageUrl": "https://github.com/vaishnavigirase0817/Personal-AI-Assistant/releases",
+  "latestPublishedVersion": null,
+  "developmentPhase": "Phase 3 Complete — Public installers not yet published",
+  "securityPolicy": {
+    "httpsOnly": true,
+    "checksumAlgorithm": "SHA-256",
+    "autoExecution": false
+  },
+  "platforms": {
+    "windows": {
+      "platform": "windows",
+      "label": "Windows",
+      "summary": "Windows desktop core is under active development in apps/desktop. No signed public installer has been published yet.",
+      "overallStatus": "not_yet_available",
+      "variants": [
+        {
+          "id": "win11-x64",
+          "osLabel": "Windows 11 (64-bit)",
+          "architecture": "x64",
+          "minOsVersion": "Windows 11 (21H2 or later)",
+          "version": null,
+          "status": "not_yet_available",
+          "installerFormat": ".exe (NSIS)",
+          "installerUrl": null,
+          "fileSizeBytes": null,
+          "fileSizeDisplay": null,
+          "sha256": null,
+          "releaseNotes": "Awaiting signed Windows 11 64-bit installer build and GitHub Release publication."
+        },
+        {
+          "id": "win10-x64",
+          "osLabel": "Windows 10 (64-bit)",
+          "architecture": "x64",
+          "minOsVersion": "Windows 10 (1909 or later)",
+          "version": null,
+          "status": "not_yet_available",
+          "installerFormat": ".exe (NSIS)",
+          "installerUrl": null,
+          "fileSizeBytes": null,
+          "fileSizeDisplay": null,
+          "sha256": null,
+          "releaseNotes": "Awaiting signed Windows 10 64-bit installer build and GitHub Release publication."
+        }
+      ]
+    },
+    "android": {
+      "platform": "android",
+      "label": "Android",
+      "summary": "Android companion device agent is scheduled for Phase 7.",
+      "overallStatus": "coming_soon",
+      "requirementsNote": "Will require Android 10+ and explicit per-permission user authorization (intents, deep links, and device pairing). Signed APK or Play Store release is not published yet.",
+      "variants": [
+        {
+          "id": "android-arm64",
+          "osLabel": "Android (APK / Play Store)",
+          "architecture": "arm64-v8a",
+          "minOsVersion": "Android 10 (API 29)",
+          "version": null,
+          "status": "coming_soon",
+          "installerFormat": "Signed APK / Google Play",
+          "installerUrl": null,
+          "fileSizeBytes": null,
+          "fileSizeDisplay": null,
+          "sha256": null,
+          "releaseNotes": "Android device agent has not been built or signed yet."
+        }
+      ]
+    },
+    "ios": {
+      "platform": "ios",
+      "label": "iOS",
+      "summary": "iOS companion application has not been published to the App Store.",
+      "overallStatus": "coming_soon",
+      "requirementsNote": "App Store availability will be shown only after an official App Store release is published.",
+      "variants": [
+        {
+          "id": "ios-universal",
+          "osLabel": "iOS / iPadOS (App Store)",
+          "architecture": "arm64",
+          "minOsVersion": "iOS 16+",
+          "version": null,
+          "status": "coming_soon",
+          "installerFormat": "App Store",
+          "installerUrl": null,
+          "fileSizeBytes": null,
+          "fileSizeDisplay": null,
+          "sha256": null,
+          "releaseNotes": "iOS application is planned and not yet published."
+        }
+      ]
+    },
+    "macos": {
+      "platform": "macos",
+      "label": "macOS",
+      "summary": "Signed and notarized macOS installer is not yet available.",
+      "overallStatus": "coming_soon",
+      "requirementsNote": "macOS installer will be offered only after Apple Developer signing and notarization.",
+      "variants": [
+        {
+          "id": "macos-universal",
+          "osLabel": "macOS (Apple Silicon & Intel)",
+          "architecture": "universal",
+          "minOsVersion": "macOS 13 Ventura+",
+          "version": null,
+          "status": "coming_soon",
+          "installerFormat": ".dmg (Signed & Notarized)",
+          "installerUrl": null,
+          "fileSizeBytes": null,
+          "fileSizeDisplay": null,
+          "sha256": null,
+          "releaseNotes": "macOS agent and notarized build are not yet available."
+        }
+      ]
+    },
+    "linux": {
+      "platform": "linux",
+      "label": "Linux",
+      "summary": "Linux desktop packages (.AppImage / .deb) are not yet available.",
+      "overallStatus": "not_yet_available",
+      "requirementsNote": "Linux packages will be listed only when verified builds are published.",
+      "variants": [
+        {
+          "id": "linux-x64",
+          "osLabel": "Linux (64-bit)",
+          "architecture": "x86_64",
+          "minOsVersion": "Ubuntu 22.04+ / equivalent",
+          "version": null,
+          "status": "not_yet_available",
+          "installerFormat": ".AppImage / .deb",
+          "installerUrl": null,
+          "fileSizeBytes": null,
+          "fileSizeDisplay": null,
+          "sha256": null,
+          "releaseNotes": "Linux build is not yet published."
+        }
+      ]
+    }
+  }
+}

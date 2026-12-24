@@ -2,6 +2,7 @@ const express = require('express');
 const {
   validateConversationCreate,
   validateMessageCreate,
+  validatePaginationQuery,
   validateSafeId,
 } = require('../middleware/validate');
 
@@ -20,8 +21,12 @@ function createConversationRoutes({ requireAuth, firestoreService }) {
 
   router.get('/', requireAuth, async (req, res, next) => {
     try {
-      const conversations = await firestoreService.listConversations(req.user.uid);
-      res.json({ ok: true, conversations });
+      const pageOpts = validatePaginationQuery(req.query, { defaultLimit: 100, maxLimit: 200 });
+      const { items, pagination } = await firestoreService.listConversations(
+        req.user.uid,
+        pageOpts,
+      );
+      res.json({ ok: true, conversations: items, pagination });
     } catch (error) {
       next(error);
     }
@@ -30,8 +35,13 @@ function createConversationRoutes({ requireAuth, firestoreService }) {
   router.get('/:conversationId/messages', requireAuth, async (req, res, next) => {
     try {
       const conversationId = validateSafeId(req.params.conversationId, 'conversationId');
-      const messages = await firestoreService.getConversationMessages(req.user.uid, conversationId);
-      res.json({ ok: true, messages });
+      const pageOpts = validatePaginationQuery(req.query, { defaultLimit: 200, maxLimit: 500 });
+      const { items, pagination } = await firestoreService.getConversationMessages(
+        req.user.uid,
+        conversationId,
+        pageOpts,
+      );
+      res.json({ ok: true, messages: items, pagination });
     } catch (error) {
       next(error);
     }
@@ -47,6 +57,19 @@ function createConversationRoutes({ requireAuth, firestoreService }) {
         payload,
       );
       res.status(201).json({ ok: true, ...saved });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  router.delete('/:conversationId/messages', requireAuth, async (req, res, next) => {
+    try {
+      const conversationId = validateSafeId(req.params.conversationId, 'conversationId');
+      const result = await firestoreService.clearConversationMessages(
+        req.user.uid,
+        conversationId,
+      );
+      res.json({ ok: true, ...result });
     } catch (error) {
       next(error);
     }

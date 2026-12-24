@@ -102,6 +102,8 @@ export function createApiClient() {
       request('GET', `/conversations/${encodeURIComponent(conversationId)}/messages`),
     saveConversationMessage: (conversationId, message) =>
       request('POST', `/conversations/${encodeURIComponent(conversationId)}/messages`, message),
+    clearConversationMessages: (conversationId) =>
+      request('DELETE', `/conversations/${encodeURIComponent(conversationId)}/messages`),
     deleteConversation: (conversationId) =>
       request('DELETE', `/conversations/${encodeURIComponent(conversationId)}`),
     registerDevice: (payload) => request('POST', '/devices', payload),

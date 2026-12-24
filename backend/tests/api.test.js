@@ -7,6 +7,8 @@ const { createApp } = require('../src/app');
 function createInMemoryFirestore() {
   const store = new Map();
   let autoId = 1;
+  let writeCount = 0;
+  let batchCommitCount = 0;
 
   function makeDocRef(docPath) {
     return {
@@ -22,6 +24,7 @@ function createInMemoryFirestore() {
         };
       },
       async set(data, options = {}) {
+        writeCount += 1;
         const existing = store.get(docPath);
         if (options.merge && existing) {
           store.set(docPath, { ...structuredClone(existing), ...structuredClone(data) });
@@ -30,6 +33,7 @@ function createInMemoryFirestore() {
         }
       },
       async delete() {
+        writeCount += 1;
         store.delete(docPath);
       },
       collection(subName) {
@@ -39,55 +43,86 @@ function createInMemoryFirestore() {
   }
 
   function makeColRef(colPath) {
-    let sortField = null;
-    let sortDir = 'asc';
-    let maxLimit = Infinity;
+    function buildQuery({ sortField = null, sortDir = 'asc', maxLimit = Infinity, startAfterId = null } = {}) {
+      return {
+        orderBy(field, dir = 'asc') {
+          return buildQuery({ sortField: field, sortDir: dir, maxLimit, startAfterId });
+        },
+        limit(n) {
+          return buildQuery({ sortField, sortDir, maxLimit: n, startAfterId });
+        },
+        startAfter(cursorSnap) {
+          return buildQuery({
+            sortField,
+            sortDir,
+            maxLimit,
+            startAfterId: cursorSnap?.id || null,
+          });
+        },
+        async get() {
+          const prefix = `${colPath}/`;
+          const docs = [];
+          for (const [key, val] of store.entries()) {
+            if (!key.startsWith(prefix)) continue;
+            const rest = key.slice(prefix.length);
+            if (rest.includes('/')) continue;
+            docs.push({
+              id: rest,
+              exists: true,
+              ref: makeDocRef(key),
+              data: () => structuredClone(val),
+            });
+          }
+          if (sortField) {
+            docs.sort((a, b) => {
+              const va = String(a.data()[sortField] || '');
+              const vb = String(b.data()[sortField] || '');
+              const cmp = sortDir === 'desc' ? vb.localeCompare(va) : va.localeCompare(vb);
+              return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+            });
+          }
+          let sliced = docs;
+          if (startAfterId) {
+            const idx = docs.findIndex((d) => d.id === startAfterId);
+            sliced = idx >= 0 ? docs.slice(idx + 1) : [];
+          }
+          return { docs: sliced.slice(0, maxLimit) };
+        },
+      };
+    }
 
-    const queryObj = {
-      orderBy(field, dir = 'asc') {
-        sortField = field;
-        sortDir = dir;
-        return queryObj;
-      },
-      limit(n) {
-        maxLimit = n;
-        return queryObj;
-      },
-      async get() {
-        const prefix = `${colPath}/`;
-        const docs = [];
-        for (const [key, val] of store.entries()) {
-          if (!key.startsWith(prefix)) continue;
-          const rest = key.slice(prefix.length);
-          if (rest.includes('/')) continue;
-          docs.push({
-            id: rest,
-            exists: true,
-            ref: makeDocRef(key),
-            data: () => structuredClone(val),
-          });
-        }
-        if (sortField) {
-          docs.sort((a, b) => {
-            const va = String(a.data()[sortField] || '');
-            const vb = String(b.data()[sortField] || '');
-            return sortDir === 'desc' ? vb.localeCompare(va) : va.localeCompare(vb);
-          });
-        }
-        return { docs: docs.slice(0, maxLimit) };
-      },
+    const baseQuery = buildQuery();
+    return {
+      ...baseQuery,
       doc(id) {
         const docId = id || `auto-${autoId++}`;
         return makeDocRef(`${colPath}/${docId}`);
       },
     };
-
-    return queryObj;
   }
 
   return {
+    getStats: () => ({ writeCount, batchCommitCount }),
+    resetStats: () => {
+      writeCount = 0;
+      batchCommitCount = 0;
+    },
     collection(name) {
       return makeColRef(name);
+    },
+    batch() {
+      const ops = [];
+      return {
+        delete(ref) {
+          ops.push(ref);
+        },
+        async commit() {
+          batchCommitCount += 1;
+          for (const ref of ops) {
+            await ref.delete();
+          }
+        },
+      };
     },
   };
 }
@@ -130,13 +165,15 @@ function createMockAuth() {
 describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
   let server;
   let baseUrl;
+  let db;
 
   before(async () => {
-    const db = createInMemoryFirestore();
+    db = createInMemoryFirestore();
     const auth = createMockAuth();
     const app = createApp({
       config: {
         corsAllowedOrigins: ['http://127.0.0.1:5173'],
+        corsAllowNullOrigin: false,
         rateLimitWindowMs: 60000,
         rateLimitMax: 500,
         authRateLimitMax: 200,
@@ -251,6 +288,36 @@ describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
       true,
     );
     assert.equal(prefUpdate.body.preferences.interfaceSettings.theme, 'light');
+
+    // Mode, wake word, and shortcut preferences persist cleanly while rejecting invalid preferredMode
+    const modePrefUpdate = await request('PUT', '/users/preferences', {
+      token: 'token-user-a',
+      body: {
+        voiceSettings: { enabled: true, wakeWordEnabled: true, preferredLocale: 'en-US' },
+        interfaceSettings: {
+          preferredMode: 'voice',
+          reducedMotion: false,
+          shortcuts: {
+            globalVoice: 'CommandOrControl+Shift+V',
+            globalChat: 'Alt+Shift+C',
+          },
+        },
+      },
+    });
+    assert.equal(modePrefUpdate.status, 200);
+    assert.equal(modePrefUpdate.body.preferences.interfaceSettings.preferredMode, 'voice');
+    assert.equal(
+      modePrefUpdate.body.preferences.interfaceSettings.shortcuts.globalChat,
+      'Alt+Shift+C',
+    );
+    assert.equal(modePrefUpdate.body.preferences.voiceSettings.wakeWordEnabled, true);
+
+    const badModePref = await request('PUT', '/users/preferences', {
+      token: 'token-user-a',
+      body: { interfaceSettings: { preferredMode: 'admin-override' } },
+    });
+    assert.equal(badModePref.status, 400);
+    assert.equal(badModePref.body.error.code, 'INVALID_PREFERENCES');
   });
 
   it('prevents cross-user access to conversations and redacts secrets', async () => {
@@ -358,5 +425,163 @@ describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
     assert.match(rules, /allow read, write: if false;/);
     assert.match(rules, /request\.auth\.uid == uid/);
     assert.match(rules, /hasNoForbiddenSecretKeys/);
+  });
+
+  it('serves public release metadata honestly without private data or fake URLs', async () => {
+    const res = await request('GET', '/releases');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.ok, true);
+    assert.equal(res.body.productName, 'ASTRIX');
+    assert.equal(res.body.latestPublishedVersion, null);
+    assert.equal(res.body.platforms.windows.variants[0].downloadable, false);
+    assert.equal(res.body.platforms.windows.variants[0].installerUrl, null);
+
+    const filtered = await request('GET', '/releases?platform=windows');
+    assert.equal(filtered.status, 200);
+    assert.equal(filtered.body.platform.platform, 'windows');
+
+    const badFilter = await request('GET', '/releases?platform=solaris');
+    assert.equal(badFilter.status, 400);
+    assert.equal(badFilter.body.error.code, 'INVALID_PLATFORM');
+  });
+
+  it('blocks forbidden keys nested inside arrays and non-finite planSummary numbers', async () => {
+    const conv = await request('POST', '/conversations', {
+      token: 'token-user-a',
+      body: { title: 'Array Validation Test' },
+    });
+    assert.equal(conv.status, 201);
+    const convId = conv.body.conversation.id;
+
+    const nestedArraySecret = await request('POST', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+      body: {
+        role: 'user',
+        content: 'Nested array test',
+        nestedItems: [{ ok: true }, ['entry', { otp: '998877' }]],
+      },
+    });
+    assert.equal(nestedArraySecret.status, 400);
+    assert.equal(nestedArraySecret.body.error.code, 'FORBIDDEN_CREDENTIAL_FIELD');
+
+    const badPlanNum = await request('POST', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+      body: {
+        role: 'assistant',
+        content: 'Plan summary test',
+        planSummary: {
+          title: 'Bad steps',
+          totalSteps: 'not-a-number',
+          completedSteps: 0,
+        },
+      },
+    });
+    assert.equal(badPlanNum.status, 400);
+    assert.equal(badPlanNum.body.error.code, 'INVALID_PLAN_SUMMARY');
+
+    const invalidCountsOrder = await request('POST', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+      body: {
+        role: 'assistant',
+        content: 'Plan summary test',
+        planSummary: {
+          title: 'Impossible steps',
+          totalSteps: 2,
+          completedSteps: 5,
+        },
+      },
+    });
+    assert.equal(invalidCountsOrder.status, 400);
+    assert.equal(invalidCountsOrder.body.error.code, 'INVALID_PLAN_SUMMARY');
+
+    await request('DELETE', `/conversations/${convId}`, { token: 'token-user-a' });
+  });
+
+  it('denies null Origin in CORS by default and rejects untrusted origins', async () => {
+    const nullOriginRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'null' },
+    });
+    assert.equal(nullOriginRes.status, 403);
+    const nullJson = await nullOriginRes.json();
+    assert.equal(nullJson.error.code, 'CORS_FORBIDDEN');
+
+    const evilOriginRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'https://evil.example.com' },
+    });
+    assert.equal(evilOriginRes.status, 403);
+
+    const allowedOriginRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: 'http://127.0.0.1:5173' },
+    });
+    assert.equal(allowedOriginRes.status, 200);
+    assert.equal(
+      allowedOriginRes.headers.get('access-control-allow-origin'),
+      'http://127.0.0.1:5173',
+    );
+  });
+
+  it('avoids writes on GET /users/profile, batch-clears chat, and supports cursor pagination', async () => {
+    await request('POST', '/auth/verify', { token: 'token-user-a' });
+    db.resetStats();
+
+    const read1 = await request('GET', '/users/profile', { token: 'token-user-a' });
+    const read2 = await request('GET', '/users/profile', { token: 'token-user-a' });
+    assert.equal(read1.status, 200);
+    assert.equal(read2.status, 200);
+    assert.equal(db.getStats().writeCount, 0);
+
+    // Clear Chat sync: creates conversation, adds messages, clears via DELETE /:id/messages, reloads empty
+    const conv = await request('POST', '/conversations', {
+      token: 'token-user-a',
+      body: { title: 'Clear Sync Session' },
+    });
+    const convId = conv.body.conversation.id;
+    for (let i = 1; i <= 3; i += 1) {
+      const mRes = await request('POST', `/conversations/${convId}/messages`, {
+        token: 'token-user-a',
+        body: { role: 'user', content: `Message ${i}`, status: 'sent' },
+      });
+      assert.equal(mRes.status, 201);
+    }
+
+    // Cursor pagination check on messages (?limit=2 then ?cursor=...)
+    const page1 = await request('GET', `/conversations/${convId}/messages?limit=2`, {
+      token: 'token-user-a',
+    });
+    assert.equal(page1.status, 200);
+    assert.equal(page1.body.messages.length, 2);
+    assert.equal(page1.body.pagination.hasMore, true);
+    assert.ok(page1.body.pagination.nextCursor);
+
+    const page2 = await request(
+      'GET',
+      `/conversations/${convId}/messages?limit=2&cursor=${page1.body.pagination.nextCursor}`,
+      { token: 'token-user-a' },
+    );
+    assert.equal(page2.status, 200);
+    assert.equal(page2.body.messages.length, 1);
+    assert.equal(page2.body.pagination.hasMore, false);
+
+    // User B cannot clear User A's messages
+    const clearByB = await request('DELETE', `/conversations/${convId}/messages`, {
+      token: 'token-user-b',
+    });
+    assert.equal(clearByB.status, 404);
+
+    // User A clears messages cleanly using batch deletes
+    db.resetStats();
+    const cleared = await request('DELETE', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+    });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.cleared, true);
+    assert.equal(cleared.body.deletedMessagesCount, 3);
+    assert.ok(db.getStats().batchCommitCount >= 1);
+
+    const afterReload = await request('GET', `/conversations/${convId}/messages`, {
+      token: 'token-user-a',
+    });
+    assert.equal(afterReload.status, 200);
+    assert.equal(afterReload.body.messages.length, 0);
   });
 });

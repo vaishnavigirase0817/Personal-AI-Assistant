@@ -7,6 +7,8 @@ const electron = require('electron');
 const { createActionResult, validateActionRequest } = require('../../../shared/actions.cjs');
 const { executeDeviceAction } = require('./deviceAgent.cjs');
 const { startGooglePkceSignIn } = require('./oauthGoogle.cjs');
+const { createSessionAuthManager } = require('./sessionAuth.cjs');
+const { createShortcutManager } = require('./shortcutManager.cjs');
 
 process.on('uncaughtException', (error) => {
   console.error('[electron] Uncaught exception:', error);
@@ -23,7 +25,7 @@ if (typeof electron === 'string' || !electron.app || !electron.BrowserWindow) {
   process.exit(1);
 }
 
-const { app, BrowserWindow, ipcMain, session, shell } = electron;
+const { app, BrowserWindow, globalShortcut, ipcMain, session, shell } = electron;
 
 console.log('[electron] Process starting...', {
   pid: process.pid,
@@ -39,13 +41,59 @@ const DEV_SERVER_ORIGIN = new URL(DEV_SERVER_URL).origin;
 const PROD_INDEX_PATH = path.resolve(__dirname, '..', 'dist', 'index.html');
 const isDev = !app.isPackaged && process.env.NODE_ENV !== 'production';
 
-const BACKEND_CONNECT_ORIGINS = [
-  'http://127.0.0.1:4000',
-  'http://localhost:4000',
-  'https://identitytoolkit.googleapis.com',
-  'https://securetoken.googleapis.com',
-  'https://www.googleapis.com',
-].join(' ');
+function readDesktopPublicEnv() {
+  const result = {
+    apiBaseUrl: 'http://127.0.0.1:4000/api',
+    firebaseProjectId: '',
+  };
+  const envPath = path.resolve(__dirname, '..', '.env');
+  if (!fs.existsSync(envPath)) {
+    return result;
+  }
+  try {
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) {
+        continue;
+      }
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx === -1) {
+        continue;
+      }
+      const key = trimmed.slice(0, eqIdx).trim();
+      const rawVal = trimmed.slice(eqIdx + 1).trim();
+      const val = rawVal.replace(/^["']|["']$/g, '');
+      if (key === 'VITE_API_BASE_URL' && val) {
+        result.apiBaseUrl = val;
+      } else if (key === 'VITE_FIREBASE_PROJECT_ID' && val) {
+        result.firebaseProjectId = val;
+      }
+    }
+  } catch {
+    // Use defaults if .env cannot be parsed
+  }
+  return result;
+}
+
+const desktopEnvConfig = readDesktopPublicEnv();
+let configuredBackendOrigin = 'http://127.0.0.1:4000';
+try {
+  configuredBackendOrigin = new URL(desktopEnvConfig.apiBaseUrl).origin;
+} catch {
+  // Keep default loopback origin
+}
+
+const BACKEND_CONNECT_ORIGINS = Array.from(
+  new Set([
+    configuredBackendOrigin,
+    'http://127.0.0.1:4000',
+    'http://localhost:4000',
+    'https://identitytoolkit.googleapis.com',
+    'https://securetoken.googleapis.com',
+    'https://www.googleapis.com',
+  ]),
+).join(' ');
 
 const PROD_CSP = [
   "default-src 'self'",
@@ -106,18 +154,35 @@ configureAppPaths();
 
 let mainWindow = null;
 
-// Authoritative risk-based permission state in the main process.
-// Financial, authentication, and high-impact confirmations cannot be disabled.
-const permissionPolicy = {
-  allowSafeActions: true,
-  allowWorkspaceFiles: true,
-  requireConfirmationForFinancial: true,
-  requireConfirmationForAuth: true,
-  requireConfirmationForSensitive: true,
-};
+// Main-process session authorization gate: device IPC stays locked until a Firebase ID token
+// is verified independently in Electron main, and resets automatically on logout or expiration.
+const sessionAuth = createSessionAuthManager({
+  expectedProjectId: desktopEnvConfig.firebaseProjectId,
+  backendApiBaseUrl: desktopEnvConfig.apiBaseUrl,
+});
 
-// Single-use confirmation tracking and sanitized status log (zero credentials/secrets stored).
-const consumedApprovalRequestIds = new Set();
+function focusAndSendModeShortcut(mode) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show();
+  }
+  mainWindow.focus();
+  mainWindow.webContents.send('assistant:mode-shortcut', {
+    mode,
+    source: 'global',
+  });
+}
+
+const shortcutManager = createShortcutManager({
+  globalShortcutApi: globalShortcut,
+  onTriggerMode: focusAndSendModeShortcut,
+});
+
 const actionStatusLog = [];
 
 function recordActionStatus({ requestId, actionId, classification, status }) {
@@ -166,12 +231,30 @@ function configureSecurityPolicies() {
     callback({ responseHeaders });
   });
 
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const requestUrl = details?.requestingUrl || webContents.getURL();
+    if (
+      permission === 'media' &&
+      mainWindow &&
+      webContents === mainWindow.webContents &&
+      isAllowedNavigation(requestUrl)
+    ) {
+      callback(true);
+      return;
+    }
     console.warn('[electron] Denied renderer permission request:', permission);
     callback(false);
   });
 
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (permission === 'media' && mainWindow && webContents === mainWindow.webContents) {
+      if (!requestingOrigin || requestingOrigin === 'null') {
+        return !isDev;
+      }
+      return isAllowedNavigation(requestingOrigin);
+    }
+    return false;
+  });
 }
 
 function getOrCreateDeviceIdentity() {
@@ -220,27 +303,50 @@ function registerIpcHandlers() {
     return startGooglePkceSignIn({ clientId, shell });
   });
 
+  ipcMain.handle('assistant:authorize-session', async (event, payload) => {
+    if (!isAuthorizedSender(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+    const idToken = payload && typeof payload.idToken === 'string' ? payload.idToken : '';
+    return sessionAuth.authorizeWithIdToken(idToken);
+  });
+
+  ipcMain.handle('assistant:clear-session', (event) => {
+    if (!isAuthorizedSender(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+    return sessionAuth.clearSession();
+  });
+
+  ipcMain.handle('assistant:get-shortcuts', (event) => {
+    if (!isAuthorizedSender(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+    return shortcutManager.getShortcuts();
+  });
+
+  ipcMain.handle('assistant:update-shortcuts', (event, rawShortcuts) => {
+    if (!isAuthorizedSender(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+    if (!rawShortcuts || typeof rawShortcuts !== 'object' || Array.isArray(rawShortcuts)) {
+      return { ok: false, error: 'Shortcuts payload must be a plain object.' };
+    }
+    return shortcutManager.applyShortcuts(rawShortcuts);
+  });
+
   ipcMain.handle('assistant:get-permissions', (event) => {
     if (!isAuthorizedSender(event)) {
       throw new Error('Unauthorized IPC sender.');
     }
-    return { ...permissionPolicy };
+    return sessionAuth.getPermissions();
   });
 
   ipcMain.handle('assistant:update-permissions', (event, rawPermissions) => {
     if (!isAuthorizedSender(event)) {
       throw new Error('Unauthorized IPC sender.');
     }
-    if (!rawPermissions || typeof rawPermissions !== 'object' || Array.isArray(rawPermissions)) {
-      throw new Error('Invalid permissions payload.');
-    }
-    if (typeof rawPermissions.allowSafeActions === 'boolean') {
-      permissionPolicy.allowSafeActions = rawPermissions.allowSafeActions;
-    }
-    if (typeof rawPermissions.allowWorkspaceFiles === 'boolean') {
-      permissionPolicy.allowWorkspaceFiles = rawPermissions.allowWorkspaceFiles;
-    }
-    return { ...permissionPolicy };
+    return sessionAuth.updatePermissions(rawPermissions);
   });
 
   ipcMain.handle('assistant:execute-action', async (event, rawPayload) => {
@@ -249,6 +355,19 @@ function registerIpcHandlers() {
         ok: false,
         status: 'rejected',
         message: 'Unauthorized IPC sender.',
+      });
+    }
+
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return createActionResult({
+        ok: false,
+        actionId:
+          rawPayload && typeof rawPayload.actionId === 'string' ? rawPayload.actionId : 'unknown',
+        requestId:
+          rawPayload && typeof rawPayload.requestId === 'string' ? rawPayload.requestId : '',
+        status: 'rejected',
+        message: sessionCheck.reason,
       });
     }
 
@@ -290,7 +409,7 @@ function registerIpcHandlers() {
           message: 'Sensitive actions require a unique per-action requestId.',
         });
       }
-      if (consumedApprovalRequestIds.has(request.requestId)) {
+      if (sessionAuth.consumedApprovalRequestIds.has(request.requestId)) {
         return createActionResult({
           ok: false,
           actionId: request.actionId,
@@ -300,7 +419,7 @@ function registerIpcHandlers() {
             'Confirmation replay rejected. Each financial, auth, or high-impact action requires a fresh approval.',
         });
       }
-      consumedApprovalRequestIds.add(request.requestId);
+      sessionAuth.consumedApprovalRequestIds.add(request.requestId);
     }
 
     const result = await executeDeviceAction(
@@ -311,7 +430,7 @@ function registerIpcHandlers() {
       {
         app,
         shell,
-        permissionPolicy: { ...permissionPolicy },
+        permissionPolicy: sessionAuth.getPermissions(),
       },
     );
 
@@ -334,7 +453,7 @@ function createMainWindow() {
     minHeight: 700,
     show: false,
     backgroundColor: '#f8fafc',
-    title: 'Personal AI Assistant',
+    title: 'ASTRIX — AI Device Automation',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -409,7 +528,7 @@ console.log('[electron] requestSingleInstanceLock:', gotSingleInstanceLock);
 
 if (!gotSingleInstanceLock) {
   console.warn('[electron] Another instance holds the single-instance lock; quitting.');
-  app.quit();
+  app.exit(0);
 } else {
   app.on('second-instance', () => {
     console.log('[electron] second-instance event received');
@@ -426,11 +545,12 @@ if (!gotSingleInstanceLock) {
     console.log('[electron] app.whenReady() resolved');
 
     if (process.platform === 'win32') {
-      app.setAppUserModelId('com.personalai.assistant');
+      app.setAppUserModelId('com.astrix.desktop');
     }
 
     configureSecurityPolicies();
     registerIpcHandlers();
+    shortcutManager.applyShortcuts();
     createMainWindow();
 
     app.on('activate', () => {
@@ -438,6 +558,10 @@ if (!gotSingleInstanceLock) {
         createMainWindow();
       }
     });
+  });
+
+  app.on('will-quit', () => {
+    shortcutManager.unregisterAll();
   });
 
   app.on('window-all-closed', () => {

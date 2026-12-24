@@ -117,10 +117,10 @@ export function AuthScreen({ sessionNotice = '' }) {
         <section className="auth-hero" aria-label="Assistant introduction">
           <AssistantCore status={isSubmitting ? 'Thinking' : 'Idle'} compact={false} />
           <div className="auth-hero__copy">
-            <h1 className="auth-hero__title">Personal AI Assistant</h1>
+            <h1 className="auth-hero__title">ASTRIX</h1>
             <p className="auth-hero__subtitle">
-              Multi-user intelligent Windows desktop assistant. Sign in to load your isolated
-              conversations, preferences, permission boundaries, and registered devices.
+              AI-powered device automation platform. Sign in to choose Voice or Command mode and
+              execute verified workflows on your authorized devices.
             </p>
           </div>
         </section>

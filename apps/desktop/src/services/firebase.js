@@ -2,6 +2,7 @@ import { initializeApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   browserLocalPersistence,
+  browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
   indexedDBLocalPersistence,
   initializeAuth,
@@ -44,6 +45,7 @@ if (isFirebaseConfigured) {
   firebaseApp = initializeApp(firebaseConfig);
   firebaseAuth = initializeAuth(firebaseApp, {
     persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+    popupRedirectResolver: browserPopupRedirectResolver,
   });
 }
 
@@ -70,6 +72,12 @@ export function mapFirebaseAuthError(error) {
       return 'Network error while contacting Firebase Authentication.';
     case 'auth/user-token-expired':
       return 'Your session expired. Please sign in again.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before completing authentication.';
+    case 'auth/popup-blocked':
+      return 'Your browser blocked the sign-in popup. Allow popups for this site and try again.';
+    case 'auth/unauthorized-domain':
+      return 'This host domain is not authorized in Firebase Authentication Authorized Domains.';
     default:
       return error && error.message ? error.message : 'Authentication failed.';
   }

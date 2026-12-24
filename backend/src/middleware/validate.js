@@ -25,11 +25,17 @@ function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function assertNoForbiddenKeys(obj) {
-  if (!isPlainObject(obj)) {
+function assertNoForbiddenKeys(value) {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      assertNoForbiddenKeys(item);
+    }
     return;
   }
-  for (const [key, val] of Object.entries(obj)) {
+  if (!isPlainObject(value)) {
+    return;
+  }
+  for (const [key, val] of Object.entries(value)) {
     if (FORBIDDEN_SECRET_KEYS.has(key.toLowerCase())) {
       throw new ApiError(
         400,
@@ -37,10 +43,32 @@ function assertNoForbiddenKeys(obj) {
         `Field "${key}" is forbidden. Never send passwords, PINs, OTPs, or tokens to storage.`,
       );
     }
-    if (isPlainObject(val)) {
-      assertNoForbiddenKeys(val);
-    }
+    assertNoForbiddenKeys(val);
   }
+}
+
+function validatePaginationQuery(query, { defaultLimit = 50, maxLimit = 200 } = {}) {
+  const safeQuery = isPlainObject(query) ? query : {};
+  let limit = defaultLimit;
+
+  if (safeQuery.limit !== undefined && safeQuery.limit !== '') {
+    const parsedLimit = Number(safeQuery.limit);
+    if (!Number.isFinite(parsedLimit) || !Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > maxLimit) {
+      throw new ApiError(
+        400,
+        'INVALID_PAGINATION',
+        `Query parameter "limit" must be an integer between 1 and ${maxLimit}.`,
+      );
+    }
+    limit = parsedLimit;
+  }
+
+  let cursor = null;
+  if (safeQuery.cursor !== undefined && safeQuery.cursor !== '') {
+    cursor = validateSafeId(safeQuery.cursor, 'cursor');
+  }
+
+  return { limit, cursor };
 }
 
 function validateSafeId(rawId, label = 'id') {
@@ -135,7 +163,8 @@ function validatePreferencesUpdate(body) {
       throw new ApiError(400, 'INVALID_PREFERENCES', 'voiceSettings must be an object.');
     }
     sanitized.voiceSettings = {
-      enabled: false,
+      enabled: Boolean(body.voiceSettings.enabled),
+      wakeWordEnabled: Boolean(body.voiceSettings.wakeWordEnabled),
       preferredLocale:
         typeof body.voiceSettings.preferredLocale === 'string'
           ? body.voiceSettings.preferredLocale.trim().slice(0, 20)
@@ -147,10 +176,43 @@ function validatePreferencesUpdate(body) {
     if (!isPlainObject(body.interfaceSettings)) {
       throw new ApiError(400, 'INVALID_PREFERENCES', 'interfaceSettings must be an object.');
     }
-    sanitized.interfaceSettings = {
+    const nextInterface = {
       theme: 'light',
       reducedMotion: Boolean(body.interfaceSettings.reducedMotion),
     };
+
+    if (body.interfaceSettings.preferredMode !== undefined) {
+      const modeVal = body.interfaceSettings.preferredMode;
+      if (modeVal !== null && modeVal !== 'voice' && modeVal !== 'chat') {
+        throw new ApiError(400, 'INVALID_PREFERENCES', 'preferredMode must be voice, chat, or null.');
+      }
+      nextInterface.preferredMode = modeVal;
+    }
+
+    if (body.interfaceSettings.shortcuts !== undefined) {
+      if (!isPlainObject(body.interfaceSettings.shortcuts)) {
+        throw new ApiError(400, 'INVALID_PREFERENCES', 'shortcuts must be an object.');
+      }
+      const sanitizeShortcut = (raw, fallback) => {
+        if (typeof raw !== 'string') return fallback;
+        const clean = raw.trim();
+        return /^[A-Za-z0-9+]{3,40}$/.test(clean) ? clean : fallback;
+      };
+      nextInterface.shortcuts = {
+        inAppChordVoice: 'Tab+V',
+        inAppChordChat: 'Tab+C',
+        globalVoice: sanitizeShortcut(
+          body.interfaceSettings.shortcuts.globalVoice,
+          'CommandOrControl+Shift+V',
+        ),
+        globalChat: sanitizeShortcut(
+          body.interfaceSettings.shortcuts.globalChat,
+          'CommandOrControl+Shift+C',
+        ),
+      };
+    }
+
+    sanitized.interfaceSettings = nextInterface;
   }
 
   if (Object.keys(sanitized).length === 0) {
@@ -205,13 +267,36 @@ function validateMessageCreate(body) {
       throw new ApiError(400, 'INVALID_PLAN_SUMMARY', 'planSummary must be a plain object.');
     }
     assertNoForbiddenKeys(body.planSummary);
+
+    const rawTotal = body.planSummary.totalSteps === undefined ? 0 : body.planSummary.totalSteps;
+    const rawCompleted =
+      body.planSummary.completedSteps === undefined ? 0 : body.planSummary.completedSteps;
+
+    if (
+      typeof rawTotal !== 'number' ||
+      !Number.isFinite(rawTotal) ||
+      !Number.isInteger(rawTotal) ||
+      rawTotal < 0 ||
+      typeof rawCompleted !== 'number' ||
+      !Number.isFinite(rawCompleted) ||
+      !Number.isInteger(rawCompleted) ||
+      rawCompleted < 0 ||
+      rawCompleted > rawTotal
+    ) {
+      throw new ApiError(
+        400,
+        'INVALID_PLAN_SUMMARY',
+        'planSummary totalSteps and completedSteps must be finite non-negative integers with completedSteps <= totalSteps.',
+      );
+    }
+
     result.planSummary = {
       title:
         typeof body.planSummary.title === 'string'
           ? redactSensitiveSecrets(body.planSummary.title.slice(0, 140))
           : 'Task Plan',
-      totalSteps: Number(body.planSummary.totalSteps || 0),
-      completedSteps: Number(body.planSummary.completedSteps || 0),
+      totalSteps: rawTotal,
+      completedSteps: rawCompleted,
     };
   }
 
@@ -293,6 +378,7 @@ module.exports = {
   validateDeviceRegister,
   validateDeviceUpdate,
   validateMessageCreate,
+  validatePaginationQuery,
   validatePreferencesUpdate,
   validateProfileUpdate,
   validateSafeId,

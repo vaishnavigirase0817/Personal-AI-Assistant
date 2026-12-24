@@ -9,6 +9,9 @@ export function SettingsModal({
   status,
   reducedMotion,
   permissions,
+  preferredMode,
+  wakeWordEnabled,
+  shortcuts,
   onClose,
   onSaveProfile,
   onRegisterCurrentDevice,
@@ -17,13 +20,21 @@ export function SettingsModal({
   onChangeStatus,
   onToggleReducedMotion,
   onUpdatePermissions,
+  onChangePreferredMode,
+  onToggleWakeWord,
+  onSaveShortcuts,
   onClearChat,
   onLogout,
 }) {
-  const [activeTab, setActiveTab] = useState('permissions'); // 'profile' | 'permissions' | 'devices'
+  const [activeTab, setActiveTab] = useState('permissions'); // 'permissions' | 'voice_shortcuts' | 'profile' | 'devices'
   const [draftProfileName, setDraftProfileName] = useState(null);
   const [profileFeedback, setProfileFeedback] = useState('');
+  const [draftGlobalVoice, setDraftGlobalVoice] = useState(null);
+  const [draftGlobalChat, setDraftGlobalChat] = useState(null);
+  const [shortcutFeedback, setShortcutFeedback] = useState('');
   const profileNameInput = draftProfileName ?? (userProfile?.displayName || '');
+  const globalVoiceInput = draftGlobalVoice ?? (shortcuts?.globalVoice || 'CommandOrControl+Shift+V');
+  const globalChatInput = draftGlobalChat ?? (shortcuts?.globalChat || 'CommandOrControl+Shift+C');
 
   useEffect(() => {
     if (!isOpen) {
@@ -100,7 +111,16 @@ export function SettingsModal({
             className={`modal-tab ${activeTab === 'permissions' ? 'modal-tab--active' : ''}`}
             onClick={() => setActiveTab('permissions')}
           >
-            Permissions & Core
+            Permissions &amp; Core
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'voice_shortcuts'}
+            className={`modal-tab ${activeTab === 'voice_shortcuts' ? 'modal-tab--active' : ''}`}
+            onClick={() => setActiveTab('voice_shortcuts')}
+          >
+            Voice &amp; Shortcuts
           </button>
           <button
             type="button"
@@ -123,6 +143,122 @@ export function SettingsModal({
         </div>
 
         <div className="modal-panel__body">
+          {activeTab === 'voice_shortcuts' && (
+            <>
+              <div className="setting-field">
+                <span className="setting-field__label">Default Startup Mode</span>
+                <div className="status-selector">
+                  {[
+                    { id: null, label: 'Ask After Login' },
+                    { id: 'voice', label: 'Voice Mode' },
+                    { id: 'chat', label: 'Command Mode' },
+                  ].map((option) => (
+                    <button
+                      key={String(option.id)}
+                      type="button"
+                      className={`status-option ${
+                        preferredMode === option.id ? 'status-option--active' : ''
+                      }`}
+                      onClick={() => onChangePreferredMode(option.id)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="setting-toggle">
+                <div>
+                  <span className="setting-field__label">
+                    Require &ldquo;ASTRIX&rdquo; Wake Phrase
+                  </span>
+                  <span className="setting-field__hint">
+                    When enabled in Voice mode, spoken transcripts only trigger actions if they start
+                    with &ldquo;ASTRIX&rdquo;. Microphone capture activates only when you click
+                    Start Listening.
+                  </span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(wakeWordEnabled)}
+                  onChange={onToggleWakeWord}
+                />
+              </label>
+
+              <div className="setting-meta">
+                <div className="setting-meta__row">
+                  <span>In-App Voice Chord</span>
+                  <code>{shortcuts?.inAppChordVoice || 'Tab+V'}</code>
+                </div>
+                <div className="setting-meta__row">
+                  <span>In-App Command Chord</span>
+                  <code>{shortcuts?.inAppChordChat || 'Tab+C'}</code>
+                </div>
+              </div>
+
+              <form
+                className="setting-field"
+                onSubmit={async (event) => {
+                  event.preventDefault();
+                  setShortcutFeedback('');
+                  const res = await onSaveShortcuts({
+                    globalVoice: globalVoiceInput,
+                    globalChat: globalChatInput,
+                  });
+                  if (res?.ok) {
+                    setDraftGlobalVoice(null);
+                    setDraftGlobalChat(null);
+                    setShortcutFeedback(
+                      desktopInfo
+                        ? 'Global shortcuts updated and registered cleanly.'
+                        : 'Shortcut preferences saved (system-wide shortcuts apply in Electron desktop).',
+                    );
+                  } else {
+                    setShortcutFeedback(res?.error || 'Could not update shortcuts.');
+                  }
+                }}
+              >
+                <span className="setting-field__label">
+                  System-Wide Global Shortcuts (Electron Desktop)
+                </span>
+                <span className="setting-field__hint">
+                  Windows OS hotkeys require Ctrl / Alt / Shift modifiers (e.g.
+                  CommandOrControl+Shift+V), while Tab+V and Tab+C work reliably inside ASTRIX.
+                </span>
+                <div className="shortcut-inputs">
+                  <label className="setting-field">
+                    <span className="setting-field__hint">Global Voice Shortcut</span>
+                    <input
+                      type="text"
+                      className="setting-input"
+                      value={globalVoiceInput}
+                      onChange={(e) => setDraftGlobalVoice(e.target.value)}
+                      placeholder="CommandOrControl+Shift+V"
+                    />
+                  </label>
+                  <label className="setting-field">
+                    <span className="setting-field__hint">Global Command Shortcut</span>
+                    <input
+                      type="text"
+                      className="setting-input"
+                      value={globalChatInput}
+                      onChange={(e) => setDraftGlobalChat(e.target.value)}
+                      placeholder="CommandOrControl+Shift+C"
+                    />
+                  </label>
+                </div>
+                <div className="inline-input-row">
+                  <button type="submit" className="primary-btn">
+                    Apply Shortcuts
+                  </button>
+                  {shortcutFeedback && (
+                    <span className="setting-field__hint">{shortcutFeedback}</span>
+                  )}
+                </div>
+              </form>
+            </>
+          )}
+
           {activeTab === 'profile' && (
             <>
               <form className="setting-field" onSubmit={handleProfileSubmit}>
@@ -339,7 +475,7 @@ export function SettingsModal({
         <div className="modal-panel__footer">
           <div className="modal-panel__footer-left">
             <button type="button" className="ghost-btn" onClick={onClearChat}>
-              Clear Chat
+              Clear Task Run
             </button>
             <button type="button" className="ghost-btn" onClick={onLogout}>
               Logout

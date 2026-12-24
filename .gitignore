@@ -1,21 +1,32 @@
-# Environment & secrets
+
+# ==========================================
+# ENVIRONMENT VARIABLES & SECRETS
+# ==========================================
 .env
 .env.*
 !.env.example
+
 *.pem
 *.key
 *.p12
 *.pfx
 *.jks
 *.keystore
+
+# Firebase credentials
 *service-account*.json
+*serviceAccount*.json
 *firebase-adminsdk*.json
 credentials.json
 google-services.json
 GoogleService-Info.plist
+
+# Secret folders inside repository
 secrets/
 
-# Node.js / Vite / Electron
+# ==========================================
+# NODE.JS / VITE / ELECTRON
+# ==========================================
 node_modules/
 dist/
 dist-ssr/
@@ -23,14 +34,16 @@ build/
 out/
 release/
 coverage/
+
 *.tsbuildinfo
 *.log
 npm-debug.log*
 yarn-debug.log*
-yarn-error.log*
 pnpm-debug.log*
 
-# Python / future backend
+# ==========================================
+# PYTHON / FUTURE BACKEND
+# ==========================================
 __pycache__/
 *.py[cod]
 *$py.class
@@ -38,13 +51,17 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Android / future mobile
+# ==========================================
+# ANDROID / FUTURE MOBILE
+# ==========================================
 .gradle/
 *.apk
 *.aab
 local.properties
 
-# OS & editors
+# ==========================================
+# OS & EDITORS
+# ==========================================
 .DS_Store
 Thumbs.db
 desktop.ini

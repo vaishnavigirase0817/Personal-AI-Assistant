@@ -8,6 +8,7 @@ const { createAuthRoutes } = require('./routes/authRoutes');
 const { createConversationRoutes } = require('./routes/conversationRoutes');
 const { createDeviceRoutes } = require('./routes/deviceRoutes');
 const { createHealthRoutes } = require('./routes/healthRoutes');
+const { createReleaseRoutes } = require('./routes/releaseRoutes');
 const { createUserRoutes } = require('./routes/userRoutes');
 const { createFirestoreService } = require('./services/firestoreService');
 
@@ -25,9 +26,13 @@ function createApp({ config, firebaseState }) {
   app.use(
     cors({
       origin(origin, callback) {
-        // Allow requests with no Origin header (e.g., packaged Electron file:// or direct server tests)
-        // and explicitly allowlisted dev origins.
-        if (!origin || origin === 'null' || allowedOrigins.has(origin)) {
+        // Allow requests with no Origin header (server-to-server / native clients),
+        // explicitly allowlisted origins, and 'null' ONLY when explicitly opted in (e.g., packaged Electron file://).
+        if (
+          !origin ||
+          allowedOrigins.has(origin) ||
+          (origin === 'null' && config.corsAllowNullOrigin === true)
+        ) {
           return callback(null, true);
         }
         return callback(new Error('CORS_ORIGIN_DENIED'));
@@ -51,6 +56,7 @@ function createApp({ config, firebaseState }) {
   const firestoreService = createFirestoreService(getDb);
 
   app.use('/api', createHealthRoutes({ isFirebaseConfigured }));
+  app.use('/api', createReleaseRoutes());
   app.use('/api/auth', createAuthRoutes({ requireAuth, sensitiveLimiter, firestoreService }));
   app.use('/api/users', createUserRoutes({ requireAuth, firestoreService }));
   app.use('/api/conversations', createConversationRoutes({ requireAuth, firestoreService }));

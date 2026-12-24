@@ -5,7 +5,10 @@ export function TopBar({
   status,
   hasMessages,
   isSidebarCollapsed,
+  shortcuts,
   onToggleSidebar,
+  onSwitchToVoice,
+  onOpenModeSelect,
   onClearChat,
   onOpenSettings,
 }) {
@@ -61,11 +64,29 @@ export function TopBar({
         <button
           type="button"
           className="ghost-btn"
+          onClick={onSwitchToVoice}
+          title={`Switch to Voice Mode (${shortcuts?.inAppChordVoice || 'Tab+V'})`}
+        >
+          Voice Mode ({shortcuts?.inAppChordVoice || 'Tab+V'})
+        </button>
+
+        <button
+          type="button"
+          className="ghost-btn"
+          onClick={onOpenModeSelect}
+          title="Return to mode selection"
+        >
+          Modes
+        </button>
+
+        <button
+          type="button"
+          className="ghost-btn"
           onClick={onClearChat}
           disabled={!hasMessages}
-          title="Clear current conversation"
+          title="Clear current task run"
         >
-          Clear Chat
+          Clear
         </button>
 
         <div className="clock-display" aria-label="Current date and time">

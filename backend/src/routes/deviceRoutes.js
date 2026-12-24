@@ -2,6 +2,7 @@ const express = require('express');
 const {
   validateDeviceRegister,
   validateDeviceUpdate,
+  validatePaginationQuery,
   validateSafeId,
 } = require('../middleware/validate');
 
@@ -20,8 +21,9 @@ function createDeviceRoutes({ requireAuth, sensitiveLimiter, firestoreService })
 
   router.get('/', requireAuth, async (req, res, next) => {
     try {
-      const devices = await firestoreService.listDevices(req.user.uid);
-      res.json({ ok: true, devices });
+      const pageOpts = validatePaginationQuery(req.query, { defaultLimit: 50, maxLimit: 100 });
+      const { items, pagination } = await firestoreService.listDevices(req.user.uid, pageOpts);
+      res.json({ ok: true, devices: items, pagination });
     } catch (error) {
       next(error);
     }

@@ -71,6 +71,22 @@
         "vscode": { "label": "Visual Studio Code" }
       }
     },
+    "open_app_or_web": {
+      "actionId": "open_app_or_web",
+      "label": "Open App or Web Fallback",
+      "description": "Discover and launch a supported desktop app locally, or open its official web app fallback cleanly.",
+      "permissionLevel": "device.app.launch_or_web",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["targetId"],
+      "allowedTargets": {
+        "instagram": { "label": "Instagram", "fallbackUrl": "https://www.instagram.com" },
+        "whatsapp": { "label": "WhatsApp", "fallbackUrl": "https://web.whatsapp.com" },
+        "chatgpt": { "label": "ChatGPT", "fallbackUrl": "https://chatgpt.com" }
+      }
+    },
     "open_url": {
       "actionId": "open_url",
       "label": "Open Web URL",

@@ -2,7 +2,7 @@ const { ApiError } = require('../middleware/validate');
 
 const DEFAULT_PREFERENCES = {
   assistantSettings: {
-    assistantName: 'Personal AI',
+    assistantName: 'ASTRIX',
   },
   permissionSettings: {
     allowSafeActions: true,
@@ -13,11 +13,19 @@ const DEFAULT_PREFERENCES = {
   },
   voiceSettings: {
     enabled: false,
+    wakeWordEnabled: false,
     preferredLocale: 'en-US',
   },
   interfaceSettings: {
     theme: 'light',
     reducedMotion: false,
+    preferredMode: null,
+    shortcuts: {
+      inAppChordVoice: 'Tab+V',
+      inAppChordChat: 'Tab+C',
+      globalVoice: 'CommandOrControl+Shift+V',
+      globalChat: 'CommandOrControl+Shift+C',
+    },
   },
 };
 
@@ -50,6 +58,47 @@ function createFirestoreService(getDb) {
     return userDocRef(db, uid).collection('devices');
   }
 
+  async function deleteDocsInBatches(db, docRefs, batchSize = 400) {
+    for (let i = 0; i < docRefs.length; i += batchSize) {
+      const chunk = docRefs.slice(i, i + batchSize);
+      if (typeof db.batch === 'function') {
+        const batch = db.batch();
+        for (const docRef of chunk) {
+          batch.delete(docRef);
+        }
+        await batch.commit();
+      } else {
+        await Promise.all(chunk.map((docRef) => docRef.delete()));
+      }
+    }
+  }
+
+  async function runPaginatedQuery(colRef, query, { limit, cursor }) {
+    let paginated = query;
+    if (cursor) {
+      const cursorSnap = await colRef.doc(cursor).get();
+      if (!cursorSnap.exists) {
+        throw new ApiError(400, 'INVALID_CURSOR', 'Pagination cursor does not exist.');
+      }
+      paginated = paginated.startAfter(cursorSnap);
+    }
+
+    const snapshot = await paginated.limit(limit + 1).get();
+    const hasMore = snapshot.docs.length > limit;
+    const pageDocs = hasMore ? snapshot.docs.slice(0, limit) : snapshot.docs;
+    const items = pageDocs.map((doc) => ({ id: doc.id, ...doc.data() }));
+    const nextCursor = hasMore && items.length > 0 ? items[items.length - 1].id : null;
+
+    return {
+      items,
+      pagination: {
+        limit,
+        hasMore,
+        nextCursor,
+      },
+    };
+  }
+
   async function verifyAndSyncUserProfile(uid, tokenUser) {
     const db = requireDb();
     const ref = userDocRef(db, uid);
@@ -79,10 +128,17 @@ function createFirestoreService(getDb) {
     }
 
     const existing = snap.data();
+    const nextEmail = tokenUser.email || existing.email || '';
+    const needsSync = existing.uid !== uid || existing.email !== nextEmail;
+
+    if (!needsSync) {
+      return existing;
+    }
+
     const synced = {
       ...existing,
       uid,
-      email: tokenUser.email || existing.email || '',
+      email: nextEmail,
       updatedAt: now,
     };
     await ref.set(synced, { merge: true });
@@ -90,6 +146,11 @@ function createFirestoreService(getDb) {
   }
 
   async function getUserProfile(uid, tokenUser) {
+    const db = requireDb();
+    const snap = await userDocRef(db, uid).get();
+    if (snap.exists) {
+      return snap.data();
+    }
     return verifyAndSyncUserProfile(uid, tokenUser);
   }
 
@@ -181,10 +242,10 @@ function createFirestoreService(getDb) {
     return conversation;
   }
 
-  async function listConversations(uid) {
+  async function listConversations(uid, { limit = 100, cursor = null } = {}) {
     const db = requireDb();
-    const snapshot = await conversationsColRef(db, uid).orderBy('updatedAt', 'desc').limit(100).get();
-    return snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+    const colRef = conversationsColRef(db, uid);
+    return runPaginatedQuery(colRef, colRef.orderBy('updatedAt', 'desc'), { limit, cursor });
   }
 
   async function requireOwnedConversation(db, uid, conversationId) {
@@ -200,11 +261,11 @@ function createFirestoreService(getDb) {
     return { convRef, convData: convSnap.data() };
   }
 
-  async function getConversationMessages(uid, conversationId) {
+  async function getConversationMessages(uid, conversationId, { limit = 200, cursor = null } = {}) {
     const db = requireDb();
     const { convRef } = await requireOwnedConversation(db, uid, conversationId);
-    const msgSnap = await convRef.collection('messages').orderBy('createdAt', 'asc').limit(200).get();
-    return msgSnap.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+    const msgCol = convRef.collection('messages');
+    return runPaginatedQuery(msgCol, msgCol.orderBy('createdAt', 'asc'), { limit, cursor });
   }
 
   async function saveConversationMessage(uid, conversationId, messageInput) {
@@ -244,14 +305,53 @@ function createFirestoreService(getDb) {
     return { message: messageRecord, conversationTitle: nextTitle, updatedAt: now };
   }
 
+  async function clearConversationMessages(uid, conversationId) {
+    const db = requireDb();
+    const { convRef } = await requireOwnedConversation(db, uid, conversationId);
+    let deletedMessagesCount = 0;
+
+    while (true) {
+      const messagesSnap = await convRef.collection('messages').limit(400).get();
+      if (messagesSnap.docs.length === 0) {
+        break;
+      }
+      await deleteDocsInBatches(
+        db,
+        messagesSnap.docs.map((doc) => doc.ref),
+        400,
+      );
+      deletedMessagesCount += messagesSnap.docs.length;
+    }
+
+    const now = new Date().toISOString();
+    await convRef.set(
+      {
+        title: 'Current Session',
+        updatedAt: now,
+        lastMessagePreview: '',
+      },
+      { merge: true },
+    );
+
+    return { cleared: true, conversationId, deletedMessagesCount, updatedAt: now };
+  }
+
   async function deleteConversation(uid, conversationId) {
     const db = requireDb();
     const { convRef } = await requireOwnedConversation(db, uid, conversationId);
-    const messagesSnap = await convRef.collection('messages').get();
 
-    for (const msgDoc of messagesSnap.docs) {
-      await msgDoc.ref.delete();
+    while (true) {
+      const messagesSnap = await convRef.collection('messages').limit(400).get();
+      if (messagesSnap.docs.length === 0) {
+        break;
+      }
+      await deleteDocsInBatches(
+        db,
+        messagesSnap.docs.map((doc) => doc.ref),
+        400,
+      );
     }
+
     await convRef.delete();
     return { deleted: true, conversationId };
   }
@@ -277,10 +377,10 @@ function createFirestoreService(getDb) {
     return record;
   }
 
-  async function listDevices(uid) {
+  async function listDevices(uid, { limit = 50, cursor = null } = {}) {
     const db = requireDb();
-    const snapshot = await devicesColRef(db, uid).orderBy('lastSeenAt', 'desc').limit(50).get();
-    return snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+    const colRef = devicesColRef(db, uid);
+    return runPaginatedQuery(colRef, colRef.orderBy('lastSeenAt', 'desc'), { limit, cursor });
   }
 
   async function updateDevice(uid, deviceId, updates) {
@@ -313,6 +413,7 @@ function createFirestoreService(getDb) {
   }
 
   return {
+    clearConversationMessages,
     createConversation,
     deleteConversation,
     getConversationMessages,

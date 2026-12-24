@@ -4,7 +4,9 @@ export const ACTION_CONTRACTS = actionContractsData.actions;
 export const ASSISTANT_STATUSES = ['Idle', 'Listening', 'Thinking', 'Responding'];
 
 export const SUGGESTED_PROMPTS = [
-  'Open my Downloads folder and show me the PDF files',
+  'Open Instagram',
+  'Open WhatsApp',
+  'Create a folder named College Projects on my Desktop',
   'Open VS Code and write a Java program to check whether a number is prime',
   'Open PhonePe',
   'Sign in to GitHub',
@@ -17,7 +19,7 @@ export function formatTime(date = new Date()) {
   });
 }
 
-export function createConversation(title = 'New Session', messages = []) {
+export function createConversation(title = 'New Task Run', messages = []) {
   return {
     id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     title,
@@ -28,22 +30,7 @@ export function createConversation(title = 'New Session', messages = []) {
 
 export function createInitialConversations() {
   return [
-    createConversation('Current Session', []),
-    createConversation('Permission Policy Guide', [
-      {
-        id: 'intro-1',
-        role: 'user',
-        content: 'How does the permission policy handle normal vs sensitive actions?',
-        timestamp: '09:30',
-      },
-      {
-        id: 'intro-2',
-        role: 'assistant',
-        content:
-          'Normal tasks (opening VS Code, writing code, opening Downloads, searching the web) run directly when enabled. Financial apps (PhonePe, Google Pay), logins, file overwrites, file deletions, and payments always require your explicit per-action confirmation—and secrets like passwords, PINs, or OTPs are never collected or stored.',
-        timestamp: '09:30',
-      },
-    ]),
+    createConversation('Current Automation', []),
   ];
 }
 
