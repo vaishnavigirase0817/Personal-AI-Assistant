@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { detectVisitorPlatform, isSafeDownloadableVariant } from '../src/utils/platformDetect.js';
+import {
+  detectVisitorPlatform,
+  getPlatformDisplayStatus,
+  isSafeDownloadableVariant,
+} from '../src/utils/platformDetect.js';
 
 describe('ASTRIX Website OS Detection & Release Security', () => {
   it('detects Windows 11 64-bit via userAgentData', async () => {
@@ -91,5 +95,15 @@ describe('ASTRIX Website OS Detection & Release Security', () => {
         assert.equal(isSafeDownloadableVariant(variant), false);
       }
     }
+    assert.equal(manifest.platforms.windows.overallStatus, 'not_yet_available');
+    assert.equal(manifest.platforms.android.overallStatus, 'coming_soon');
+    assert.equal(manifest.platforms.macos.overallStatus, 'coming_soon');
+    assert.equal(manifest.platforms.ios.overallStatus, 'coming_soon');
+    assert.equal(manifest.platforms.linux.overallStatus, 'not_yet_available');
+
+    assert.equal(getPlatformDisplayStatus('windows', manifest.platforms.windows).text, 'In Development');
+    assert.equal(getPlatformDisplayStatus('android', manifest.platforms.android).text, 'Coming Soon');
+    assert.equal(getPlatformDisplayStatus('linux', manifest.platforms.linux).text, 'Not Yet Supported');
+    assert.equal(getPlatformDisplayStatus('windows', { overallStatus: 'available' }).text, 'Available');
   });
 });

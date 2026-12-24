@@ -1,14 +1,21 @@
 import { useEffect } from 'react';
-import { PLATFORM_ORDER, isSafeDownloadableVariant } from '../utils/platformDetect.js';
+import {
+  PLATFORM_ORDER,
+  getPlatformDisplayStatus,
+  isSafeDownloadableVariant,
+} from '../utils/platformDetect.js';
 
-function getVariantBadge(variant) {
+function getVariantBadge(platformKey, variant) {
   if (isSafeDownloadableVariant(variant)) {
     return { label: 'Available', tone: 'available' };
+  }
+  if (platformKey === 'windows') {
+    return { label: 'In Development', tone: 'dev' };
   }
   if (variant.status === 'coming_soon') {
     return { label: 'Coming Soon', tone: 'soon' };
   }
-  return { label: 'Not Yet Available', tone: 'pending' };
+  return { label: 'Not Yet Supported', tone: 'pending' };
 }
 
 export function DownloadModal({
@@ -17,6 +24,7 @@ export function DownloadModal({
   detectedPlatform,
   manifest,
   manifestSource,
+  manifestError,
   onSelectPlatform,
   onClose,
 }) {
@@ -39,6 +47,7 @@ export function DownloadModal({
 
   const effectiveKey = PLATFORM_ORDER.includes(selectedPlatform) ? selectedPlatform : 'unknown';
   const currentEntry = effectiveKey !== 'unknown' ? manifest.platforms[effectiveKey] : null;
+  const platformStatus = currentEntry ? getPlatformDisplayStatus(effectiveKey, currentEntry) : null;
 
   return (
     <div
@@ -61,7 +70,8 @@ export function DownloadModal({
                 {detectedPlatform.label}
                 {detectedPlatform.architectureHint ? ` (${detectedPlatform.architectureHint})` : ''}
               </strong>{' '}
-              · Publisher: <strong>{manifest.publisher}</strong>
+              · Latest version:{' '}
+              <strong>{manifest.latestPublishedVersion || 'None published yet'}</strong>
             </p>
           </div>
           <button
@@ -87,24 +97,41 @@ export function DownloadModal({
                 className={`platform-tab ${effectiveKey === key ? 'platform-tab--active' : ''}`}
                 onClick={() => onSelectPlatform(key)}
               >
-                {entry.label}
+                {key === 'windows' ? 'Windows Desktop' : entry.label}
               </button>
             );
           })}
         </div>
 
         <div className="modal-card__body">
+          {manifestError && (
+            <div className="notice-banner" role="status">
+              Live release API unavailable ({manifestError}); showing verified repository release
+              manifest instead.
+            </div>
+          )}
+
           {!currentEntry ? (
             <div className="unknown-platform-box">
               <h3>Select your platform manually</h3>
               <p>
-                We could not confidently determine your operating system from browser hints. Choose
-                a platform tab above to inspect release status and installation requirements.
+                We could not confidently detect your operating system from browser hints. Select a
+                platform tab above to view release availability and installation requirements.
               </p>
             </div>
           ) : (
             <>
               <div className="platform-overview">
+                <div className="platform-overview__top">
+                  <strong className="platform-overview__name">
+                    {effectiveKey === 'windows' ? 'Windows Desktop' : currentEntry.label}
+                  </strong>
+                  {platformStatus && (
+                    <span className={`platform-badge platform-badge--${platformStatus.tone}`}>
+                      {platformStatus.text}
+                    </span>
+                  )}
+                </div>
                 <p className="platform-overview__summary">{currentEntry.summary}</p>
                 {currentEntry.requirementsNote && (
                   <p className="platform-overview__req">{currentEntry.requirementsNote}</p>
@@ -113,14 +140,15 @@ export function DownloadModal({
 
               {effectiveKey === 'windows' && (
                 <div className="notice-banner">
-                  <strong>Note on 32-bit Windows:</strong> Only 64-bit Windows builds (Windows 11 /
-                  Windows 10 x64) are planned; no 32-bit Windows build exists or is offered.
+                  <strong>Windows Installer Policy:</strong> Signed NSIS installers for Windows 11
+                  (64-bit) and Windows 10 (64-bit) will be enabled here as soon as the first binary
+                  release and SHA-256 checksum are published.
                 </div>
               )}
 
               <div className="variant-list">
                 {(currentEntry.variants || []).map((variant) => {
-                  const badge = getVariantBadge(variant);
+                  const badge = getVariantBadge(effectiveKey, variant);
                   const canDownload = isSafeDownloadableVariant(variant);
 
                   return (
@@ -148,14 +176,14 @@ export function DownloadModal({
                         </div>
                         <div>
                           <span>Installer Size</span>
-                          <strong>{variant.fileSizeDisplay || 'Pending build'}</strong>
+                          <strong>{variant.fileSizeDisplay || 'Not published yet'}</strong>
                         </div>
                       </div>
 
                       <div className="variant-checksum">
-                        <span>SHA-256 Verification:</span>{' '}
+                        <span>SHA-256 Checksum:</span>{' '}
                         <code>
-                          {variant.sha256 || 'Published alongside signed release binary'}
+                          {variant.sha256 || 'Published alongside verified installer binary'}
                         </code>
                       </div>
 
@@ -165,6 +193,7 @@ export function DownloadModal({
                         {canDownload ? (
                           <a
                             href={variant.installerUrl}
+                            download
                             target="_blank"
                             rel="noopener noreferrer"
                             className="btn-primary"
@@ -173,9 +202,7 @@ export function DownloadModal({
                           </a>
                         ) : (
                           <button type="button" className="btn-disabled" disabled>
-                            {variant.status === 'coming_soon'
-                              ? 'Coming Soon — Not Published'
-                              : 'Installer Not Yet Available'}
+                            {badge.label} — No Installer Published Yet
                           </button>
                         )}
                       </div>
@@ -183,21 +210,14 @@ export function DownloadModal({
                   );
                 })}
               </div>
-
-              {effectiveKey === 'windows' && (
-                <div className="dev-source-box">
-                  <strong>Running from source (Developers):</strong> The Windows Electron desktop
-                  application is currently in <code>apps/desktop</code> on GitHub and can be tested
-                  locally with <code>npm run dev</code> after configuring <code>.env</code>.
-                </div>
-              )}
             </>
           )}
         </div>
 
         <div className="modal-card__footer">
           <span className="modal-card__source">
-            Manifest source: {manifestSource === 'backend-api' ? 'Backend /api/releases' : 'Release Manifest'} ·
+            Publisher: {manifest.publisher} · Source:{' '}
+            {manifestSource === 'backend-api' ? 'Backend /api/releases' : 'shared/releases.json'} ·
             HTTPS-only downloads
           </span>
           <button type="button" className="btn-secondary" onClick={onClose}>

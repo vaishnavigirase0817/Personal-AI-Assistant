@@ -417,19 +417,31 @@ async function handleCreateFolder({ requestId, params }, deps) {
       deps.fs.mkdirSync(resolved.targetPath, { recursive: true });
     }
 
+    // Independently verify folder existence & directory type on disk
+    if (!deps.existsSync(resolved.targetPath) || !deps.fs.statSync(resolved.targetPath).isDirectory()) {
+      return createActionResult({
+        ok: false,
+        actionId: 'create_folder',
+        requestId,
+        status: 'error',
+        message: `Directory verification failed after creation: ${resolved.targetPath}`,
+      });
+    }
+
     return createActionResult({
       ok: true,
       actionId: 'create_folder',
       requestId,
       status: 'executed',
       message: alreadyExists
-        ? `Workspace folder ready: ${resolved.targetPath}`
-        : `Created workspace folder: ${resolved.targetPath}`,
+        ? `Verified existing folder on disk: ${resolved.targetPath}`
+        : `Created and verified folder on disk: ${resolved.targetPath}`,
       details: {
         rootId: params.rootId,
         relativePath: params.relativePath,
         folderPath: resolved.targetPath,
         alreadyExisted: alreadyExists,
+        verified: true,
       },
     });
   } catch (error) {

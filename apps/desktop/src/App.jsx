@@ -17,6 +17,7 @@ import {
   sanitizeUserMessageForDisplay,
 } from './data/taskPlanner.js';
 import { createApiClient } from './services/apiClient.js';
+import { executeActionSafely, inspectDesktopBridge } from './services/desktopBridge.js';
 import { signOutUser, subscribeToAuthState } from './services/firebase.js';
 import { createTabChordTracker } from './utils/shortcuts.js';
 import './App.css';
@@ -381,8 +382,15 @@ function App() {
         };
         setConversations([localConv]);
         setActiveConversationId(localConv.id);
+        const isServerMissingFirebase =
+          error?.code === 'AUTH_NOT_CONFIGURED' ||
+          error?.code === 'FIRESTORE_NOT_CONFIGURED' ||
+          error?.status === 503;
+
         setBackendNotice(
-          `Backend API unavailable (${error.message}). Conversations will stay local to this session until the backend server is running.`,
+          isServerMissingFirebase
+            ? 'Backend server is running, but Firebase Admin credentials are not configured in backend/.env yet (HTTP 503). Cloud sync is paused; Electron local device actions still run after sign-in.'
+            : `Backend server is offline (${error.message}). Start backend/npm run dev for cloud sync; Electron local execution stays available.`,
         );
         const fallbackMode = readLocalPreferredMode(firebaseUser.uid);
         setPreferredMode(fallbackMode);
@@ -496,7 +504,6 @@ function App() {
   }
 
   async function runPlanSteps(conversation, messageId, initialPlan, approvedStepId = null) {
-    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
     const conversationId = conversation.id;
     let workingPlan = {
       ...initialPlan,
@@ -507,7 +514,12 @@ function App() {
 
     for (let i = 0; i < workingPlan.steps.length; i += 1) {
       const step = workingPlan.steps[i];
-      if (step.status === 'executed' || step.status === 'denied' || step.status === 'blocked') {
+      if (
+        step.status === 'executed' ||
+        step.status === 'denied' ||
+        step.status === 'blocked' ||
+        step.status === 'cancelled'
+      ) {
         continue;
       }
 
@@ -554,46 +566,22 @@ function App() {
         result: {
           ok: false,
           status: 'running',
-          message: 'Executing via local Windows device agent...',
+          message: 'Executing via Electron device bridge...',
         },
       };
       updatePlanInConversation(conversationId, messageId, () => workingPlan);
-
-      if (!desktopApi || typeof desktopApi.executeAction !== 'function') {
-        workingPlan.steps[i] = {
-          ...workingPlan.steps[i],
-          status: 'error',
-          result: {
-            ok: false,
-            status: 'error',
-            message:
-              'Desktop device bridge (window.desktopAPI.executeAction) is unavailable outside Electron.',
-          },
-        };
-        updatePlanInConversation(conversationId, messageId, () => workingPlan);
-        continue;
-      }
 
       const requestParams =
         isExplicitlyApproved && step.actionId === 'write_file'
           ? { ...step.params, overwrite: true }
           : step.params;
 
-      let result;
-      try {
-        result = await desktopApi.executeAction({
-          requestId: step.requestId,
-          actionId: step.actionId,
-          params: requestParams,
-          userApproved: isExplicitlyApproved,
-        });
-      } catch (error) {
-        result = {
-          ok: false,
-          status: 'error',
-          message: `IPC execution failed: ${error.message}`,
-        };
-      }
+      const result = await executeActionSafely({
+        requestId: step.requestId,
+        actionId: step.actionId,
+        params: requestParams,
+        userApproved: isExplicitlyApproved,
+      });
 
       if (result?.status === 'confirmation_required') {
         workingPlan.steps[i] = {
@@ -1119,6 +1107,44 @@ function App() {
   function handleCancelExecution() {
     clearPendingTimers();
     setStatus('Idle');
+    if (!activeConversation) {
+      return;
+    }
+    setConversations((prev) =>
+      prev.map((conv) => {
+        if (conv.id !== activeConversation.id) {
+          return conv;
+        }
+        return {
+          ...conv,
+          messages: (conv.messages || []).map((msg) => {
+            if (!msg.plan) return msg;
+            const hasActive = msg.plan.steps.some(
+              (s) => s.status === 'pending' || s.status === 'running' || s.status === 'awaiting_approval',
+            );
+            if (!hasActive) return msg;
+            const updatedSteps = msg.plan.steps.map((s) =>
+              s.status === 'pending' || s.status === 'running' || s.status === 'awaiting_approval'
+                ? {
+                    ...s,
+                    status: 'cancelled',
+                    result: {
+                      ok: false,
+                      status: 'cancelled',
+                      message: 'Cancelled by user.',
+                    },
+                  }
+                : s,
+            );
+            return {
+              ...msg,
+              content: 'Task cancelled by user.',
+              plan: { ...msg.plan, steps: updatedSteps },
+            };
+          }),
+        };
+      }),
+    );
   }
 
   async function handleLogout() {
@@ -1144,7 +1170,8 @@ function App() {
     [...(activeConversation?.messages || [])]
       .reverse()
       .find((item) => item.role !== 'user') || null;
-  const hasDesktopBridge = typeof window !== 'undefined' && Boolean(window.desktopAPI);
+  const bridgeInspection = inspectDesktopBridge();
+  const hasDesktopBridge = bridgeInspection.bridgeReady;
 
   const settingsModalElement = (
     <SettingsModal

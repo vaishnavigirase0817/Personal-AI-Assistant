@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld(
   Object.freeze({
     appName: 'ASTRIX',
     platform: process.platform,
+    getBridgeStatus: () => ipcRenderer.invoke('assistant:bridge-status'),
     getDeviceIdentity: () => ipcRenderer.invoke('assistant:get-device-identity'),
     startGoogleSignIn: (clientId) => ipcRenderer.invoke('assistant:google-signin', { clientId }),
     authorizeSession: (idToken) =>

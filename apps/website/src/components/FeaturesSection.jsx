@@ -1,39 +1,59 @@
 const FEATURES = [
   {
-    title: 'Multi-Step Task Execution',
-    status: 'Desktop Core',
+    code: 'A',
+    title: 'Voice Automation',
+    status: 'UI + Mic Ready · STT Runtime Dependent',
     description:
-      'Breaks compound instructions into ordered, dependency-aware action plans rather than stopping after opening a single app.',
+      'Orb-centered voice interface with explicit microphone gating, listening/execution status, opt-in "ASTRIX" wake phrase, mute, stop, and cancel controls.',
   },
   {
-    title: 'Desktop Application Control',
-    status: 'Windows Core',
+    code: 'B',
+    title: 'Smart Command Control',
+    status: 'Available in Desktop Core',
     description:
-      'Launches allowlisted Windows applications, opens authorized user folders, lists files, writes code, and opens projects in VS Code without unrestricted shell access.',
+      'Type natural instructions to generate structured execution plans, review exact targets, and trigger validated Windows actions without chatbot chatter.',
   },
   {
-    title: 'Task Verification',
-    status: 'Active Guard',
+    code: 'C',
+    title: 'Application Control',
+    status: 'Allowlisted Windows + Web Fallback',
     description:
-      'Checks file creation, byte size, expected code content, and launch status on disk before reporting completion or explaining any failure.',
+      'Launches Notepad, Calculator, File Explorer, Paint, Chrome, Edge, and VS Code, plus desktop discovery with browser fallback for Instagram and WhatsApp.',
   },
   {
-    title: 'Secure Device Pairing',
-    status: 'Cloud Foundation',
+    code: 'D',
+    title: 'File & Folder Automation',
+    status: 'Workspace Roots · Expandable',
     description:
-      'Multi-user Firebase authentication and strict Firestore ownership isolation ensure every user controls only their own registered devices.',
+      'Creates nested folders, writes/verifies/reads workspace files in Desktop, Documents, and Downloads, filters known folders, and gates overwrites/deletes. Move/rename tools are on the roadmap.',
   },
   {
-    title: 'Natural Voice Commands',
-    status: 'Planned · Phase 6',
+    code: 'E',
+    title: 'Developer Assistance',
+    status: 'Code Gen & VS Code Ready',
     description:
-      'Hands-free speech-to-text, wake-word detection, and spoken feedback with privacy indicators built directly over the validated task planner.',
+      'Generates starter code files, verifies content on disk, and opens workspaces directly in VS Code. Automated compiler/test runner integration is planned for future updates.',
   },
   {
-    title: 'Mobile Device Automation',
-    status: 'Coming Soon · Phase 7',
+    code: 'F',
+    title: 'Browser Automation',
+    status: 'URL & Search Handoff',
     description:
-      'Planned Android companion agent using explicit Android permissions, intents, and deep links. Not yet released.',
+      'Opens validated HTTPS sites and search queries in your default browser while clearly separating browser navigation from completing account/payment transactions.',
+  },
+  {
+    code: 'G',
+    title: 'Multi-Step Workflows',
+    status: 'Sequential DAG · Approved',
+    description:
+      'Breaks compound commands into dependency-ordered steps, pauses on sensitive confirmations, halts downstream steps if a prerequisite fails, and verifies outcomes.',
+  },
+  {
+    code: 'H',
+    title: 'Cross-Platform Ecosystem',
+    status: 'Windows Core · Mobile Coming Soon',
+    description:
+      'Multi-user Firebase authentication and per-user device registration architecture ready for Windows Desktop now, with Android, macOS, and iOS agents planned.',
   },
 ];
 
@@ -42,21 +62,22 @@ export function FeaturesSection() {
     <section id="features" className="section section--tinted">
       <div className="container">
         <div className="section-header">
-          <span className="section-eyebrow">Capabilities</span>
+          <span className="section-eyebrow">Platform Capabilities</span>
           <h2 className="section-title">Built for real task completion, not chat replies</h2>
           <p className="section-subtitle">
-            Every layer enforces explicit validation, user-configured permission boundaries, and
-            transparent execution status.
+            Every feature clearly reflects its current verified scope—combining safe Windows execution
+            today with an extensible tool architecture.
           </p>
         </div>
 
-        <div className="cards-grid cards-grid--3">
+        <div className="cards-grid cards-grid--4">
           {FEATURES.map((feature) => (
             <article key={feature.title} className="feature-card">
               <div className="feature-card__top">
-                <h3 className="feature-card__title">{feature.title}</h3>
+                <span className="feature-card__code">{feature.code}</span>
                 <span className="status-chip">{feature.status}</span>
               </div>
+              <h3 className="feature-card__title">{feature.title}</h3>
               <p className="feature-card__desc">{feature.description}</p>
             </article>
           ))}

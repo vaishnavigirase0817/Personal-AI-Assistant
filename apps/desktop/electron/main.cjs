@@ -288,6 +288,21 @@ function getOrCreateDeviceIdentity() {
 }
 
 function registerIpcHandlers() {
+  ipcMain.handle('assistant:bridge-status', (event) => {
+    if (!isAuthorizedSender(event)) {
+      throw new Error('Unauthorized IPC sender.');
+    }
+    const sessionStatus = sessionAuth.getSessionStatus();
+    return {
+      ok: true,
+      bridgeReady: true,
+      platform: process.platform,
+      sessionAuthorized: sessionStatus.authenticated,
+      uid: sessionStatus.uid,
+      permissions: sessionAuth.getPermissions(),
+    };
+  });
+
   ipcMain.handle('assistant:get-device-identity', (event) => {
     if (!isAuthorizedSender(event)) {
       throw new Error('Unauthorized IPC sender.');
@@ -454,6 +469,7 @@ function createMainWindow() {
     show: false,
     backgroundColor: '#f8fafc',
     title: 'ASTRIX — AI Device Automation',
+    icon: path.resolve(__dirname, '..', 'public', 'astrix-logo.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

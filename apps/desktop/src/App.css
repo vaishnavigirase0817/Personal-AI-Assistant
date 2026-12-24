@@ -2300,6 +2300,64 @@
   gap: 10px;
 }
 
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.astrix-logo {
+  display: block;
+  width: auto;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  user-select: none;
+}
+
+.astrix-logo--header {
+  height: 36px;
+  max-width: 140px;
+}
+
+.astrix-logo--auth {
+  height: 92px;
+  max-width: 240px;
+  margin: 0 auto 8px;
+}
+
+.auth-card__mobile-brand {
+  display: none;
+  justify-content: center;
+  margin-bottom: 14px;
+}
+
+.astrix-logo--mobile {
+  height: 54px;
+  max-width: 180px;
+}
+
+.astrix-logo--sidebar {
+  height: 34px;
+  max-width: 120px;
+}
+
+.astrix-logo--sidebar-collapsed {
+  height: 24px;
+  max-width: 44px;
+}
+
+@media (max-width: 860px) {
+  .auth-card__mobile-brand {
+    display: flex;
+  }
+}
+
 @media (max-width: 720px) {
   .mode-cards,
   .shortcut-inputs {

@@ -1,5 +1,18 @@
 export const PLATFORM_ORDER = ['windows', 'android', 'ios', 'macos', 'linux'];
 
+export function getPlatformDisplayStatus(platformKey, entry) {
+  if (entry?.overallStatus === 'available') {
+    return { text: 'Available', tone: 'available' };
+  }
+  if (platformKey === 'windows') {
+    return { text: 'In Development', tone: 'dev' };
+  }
+  if (entry?.overallStatus === 'coming_soon') {
+    return { text: 'Coming Soon', tone: 'soon' };
+  }
+  return { text: 'Not Yet Supported', tone: 'pending' };
+}
+
 export function isValidHttpsUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
     return false;

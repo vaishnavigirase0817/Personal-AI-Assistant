@@ -9,6 +9,9 @@ import { HeroSection } from './components/HeroSection.jsx';
 import { HowItWorksSection } from './components/HowItWorksSection.jsx';
 import { Navbar } from './components/Navbar.jsx';
 import { PlatformsSection } from './components/PlatformsSection.jsx';
+import { SecuritySection } from './components/SecuritySection.jsx';
+import { UseCasesSection } from './components/UseCasesSection.jsx';
+import { WhatIsAstrixSection } from './components/WhatIsAstrixSection.jsx';
 import { fetchReleaseManifest, getStaticReleaseManifest } from './services/releaseService.js';
 import { detectVisitorPlatform } from './utils/platformDetect.js';
 import './App.css';
@@ -16,6 +19,7 @@ import './App.css';
 function App() {
   const [manifest, setManifest] = useState(() => getStaticReleaseManifest());
   const [manifestSource, setManifestSource] = useState('manifest');
+  const [manifestError, setManifestError] = useState(null);
   const [detectedPlatform, setDetectedPlatform] = useState({
     os: 'unknown',
     label: 'Detecting device...',
@@ -38,10 +42,11 @@ function App() {
       }
     });
 
-    fetchReleaseManifest().then(({ manifest: loaded, source }) => {
+    fetchReleaseManifest().then(({ manifest: loaded, source, apiError }) => {
       if (!active) return;
       setManifest(loaded);
       setManifestSource(source);
+      setManifestError(apiError);
     });
 
     return () => {
@@ -64,6 +69,7 @@ function App() {
 
       <main>
         <HeroSection onOpenDownload={() => handleOpenDownload(detectedPlatform.os)} />
+        <WhatIsAstrixSection />
         <FeaturesSection />
         <HowItWorksSection />
         <AutomationOverviewSection />
@@ -71,6 +77,8 @@ function App() {
           manifest={manifest}
           onSelectPlatform={(platformKey) => handleOpenDownload(platformKey)}
         />
+        <SecuritySection />
+        <UseCasesSection />
         <DownloadSection
           detectedPlatform={detectedPlatform}
           manifest={manifest}
@@ -84,6 +92,7 @@ function App() {
         activeLegalDoc={activeLegalDoc}
         onOpenLegalDoc={setActiveLegalDoc}
         onCloseLegalDoc={() => setActiveLegalDoc(null)}
+        onOpenDownload={() => handleOpenDownload(detectedPlatform.os)}
       />
 
       <DownloadModal
@@ -92,6 +101,7 @@ function App() {
         detectedPlatform={detectedPlatform}
         manifest={manifest}
         manifestSource={manifestSource}
+        manifestError={manifestError}
         onSelectPlatform={setSelectedPlatform}
         onClose={() => setIsDownloadOpen(false)}
       />

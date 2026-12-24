@@ -19,8 +19,11 @@ export function ModeSelectionScreen({
 
       <header className="mode-topbar">
         <div className="mode-brand">
-          <span className="mode-brand__mark" aria-hidden="true" />
-          <span className="mode-brand__title">ASTRIX</span>
+          <img
+            src="./astrix-logo.png"
+            alt="ASTRIX"
+            className="astrix-logo astrix-logo--header"
+          />
           <span className="mode-brand__sub">Device Automation Control</span>
         </div>
 

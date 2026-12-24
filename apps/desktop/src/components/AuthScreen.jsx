@@ -117,7 +117,12 @@ export function AuthScreen({ sessionNotice = '' }) {
         <section className="auth-hero" aria-label="Assistant introduction">
           <AssistantCore status={isSubmitting ? 'Thinking' : 'Idle'} compact={false} />
           <div className="auth-hero__copy">
-            <h1 className="auth-hero__title">ASTRIX</h1>
+            <img
+              src="./astrix-logo.png"
+              alt="ASTRIX — Your Devices. Your Voice. Your Control."
+              className="astrix-logo astrix-logo--auth"
+            />
+            <h1 className="sr-only">ASTRIX</h1>
             <p className="auth-hero__subtitle">
               AI-powered device automation platform. Sign in to choose Voice or Command mode and
               execute verified workflows on your authorized devices.
@@ -126,6 +131,13 @@ export function AuthScreen({ sessionNotice = '' }) {
         </section>
 
         <section className="auth-card" aria-label="Authentication">
+          <div className="auth-card__mobile-brand">
+            <img
+              src="./astrix-logo.png"
+              alt="ASTRIX"
+              className="astrix-logo astrix-logo--mobile"
+            />
+          </div>
           <div className="auth-tabs" role="tablist">
             <button
               type="button"

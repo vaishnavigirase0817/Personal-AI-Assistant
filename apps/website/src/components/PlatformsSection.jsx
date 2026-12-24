@@ -1,40 +1,33 @@
-const DISPLAY_PLATFORMS = ['windows', 'android', 'macos', 'ios'];
+import { getPlatformDisplayStatus } from '../utils/platformDetect.js';
 
-function getStatusBadge(entry) {
-  if (entry?.overallStatus === 'available') {
-    return { text: 'Available', tone: 'available' };
-  }
-  if (entry?.overallStatus === 'coming_soon') {
-    return { text: 'Coming Soon', tone: 'soon' };
-  }
-  return { text: 'Not Yet Published', tone: 'pending' };
-}
+const DISPLAY_PLATFORMS = ['windows', 'android', 'macos', 'ios', 'linux'];
 
 export function PlatformsSection({ manifest, onSelectPlatform }) {
   return (
-    <section id="platforms" className="section section--tinted">
+    <section id="platforms" className="section">
       <div className="container">
         <div className="section-header">
-          <span className="section-eyebrow">Supported Platforms</span>
-          <h2 className="section-title">Transparent platform &amp; release availability</h2>
+          <span className="section-eyebrow">Platforms</span>
+          <h2 className="section-title">Honest release availability across every platform</h2>
           <p className="section-subtitle">
-            ASTRIX only marks a platform as downloadable once a verified, signed installer has
+            ASTRIX labels a platform as Available only after a verified, signed installer has
             actually been built and published.
           </p>
         </div>
 
-        <div className="cards-grid cards-grid--4">
+        <div className="cards-grid cards-grid--5">
           {DISPLAY_PLATFORMS.map((key) => {
             const entry = manifest.platforms[key];
             if (!entry) {
               return null;
             }
-            const badge = getStatusBadge(entry);
+            const badge = getPlatformDisplayStatus(key, entry);
+            const displayTitle = key === 'windows' ? 'Windows Desktop' : entry.label;
 
             return (
               <article key={key} className="platform-card">
                 <div className="platform-card__top">
-                  <h3 className="platform-card__title">{entry.label}</h3>
+                  <h3 className="platform-card__title">{displayTitle}</h3>
                   <span className={`platform-badge platform-badge--${badge.tone}`}>
                     {badge.text}
                   </span>
@@ -45,7 +38,7 @@ export function PlatformsSection({ manifest, onSelectPlatform }) {
                   className="platform-card__link"
                   onClick={() => onSelectPlatform(key)}
                 >
-                  View {entry.label} release status →
+                  Inspect {displayTitle} →
                 </button>
               </article>
             );

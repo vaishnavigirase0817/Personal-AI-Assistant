@@ -11,26 +11,7 @@ export function Navbar({ onOpenDownload }) {
     <header className="navbar-wrap">
       <nav className="navbar container" aria-label="Primary navigation">
         <a href="#home" className="nav-brand" onClick={closeMenu}>
-          <span className="nav-brand__icon" aria-hidden="true">
-            <svg viewBox="0 0 36 36" width="24" height="24" fill="none">
-              <circle
-                cx="18"
-                cy="18"
-                r="14"
-                stroke="url(#navGrad)"
-                strokeWidth="2.4"
-                strokeDasharray="24 7"
-              />
-              <circle cx="18" cy="18" r="6.5" fill="url(#navGrad)" />
-              <defs>
-                <linearGradient id="navGrad" x1="4" y1="4" x2="32" y2="32" gradientUnits="userSpaceOnUse">
-                  <stop stopColor="#2563EB" />
-                  <stop offset="1" stopColor="#7C3AED" />
-                </linearGradient>
-              </defs>
-            </svg>
-          </span>
-          <span className="nav-brand__text">ASTRIX</span>
+          <img src="/astrix-logo.png" alt="ASTRIX" className="nav-brand__logo" />
         </a>
 
         <button
@@ -59,17 +40,14 @@ export function Navbar({ onOpenDownload }) {
           <a href="#how-it-works" className="nav-link" onClick={closeMenu}>
             How It Works
           </a>
+          <a href="#platforms" className="nav-link" onClick={closeMenu}>
+            Platforms
+          </a>
           <a href="#security" className="nav-link" onClick={closeMenu}>
             Security
           </a>
           <a href="#faq" className="nav-link" onClick={closeMenu}>
             FAQ
-          </a>
-          <a href="#download" className="nav-link" onClick={closeMenu}>
-            Download
-          </a>
-          <a href="#about" className="nav-link" onClick={closeMenu}>
-            About
           </a>
           <button
             type="button"

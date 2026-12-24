@@ -1,13 +1,37 @@
 const STEP_STATUS_LABELS = {
-  pending: 'Pending',
-  running: 'Running...',
+  pending: 'Waiting',
+  planning: 'Planning',
   awaiting_approval: 'Awaiting Approval',
-  executed: 'Executed',
+  running: 'Executing',
+  verifying: 'Verifying',
+  executed: 'Completed',
+  cancelled: 'Cancelled',
   denied: 'Denied',
   blocked: 'Blocked',
   rejected: 'Rejected',
   error: 'Failed',
 };
+
+function getExecutionStageLabel(step) {
+  if (step.status === 'executed') {
+    return step.result?.details?.verified || step.actionId === 'verify_file'
+      ? 'Verified Result'
+      : 'Executed Action';
+  }
+  if (step.status === 'awaiting_approval') {
+    return 'Requires Confirmation';
+  }
+  if (step.status === 'running') {
+    return 'Approved & Running';
+  }
+  if (step.status === 'verifying') {
+    return 'Verifying';
+  }
+  if (step.status === 'pending') {
+    return 'Planned Action';
+  }
+  return STEP_STATUS_LABELS[step.status] || step.status;
+}
 
 const CATEGORY_LABELS = {
   normal: 'Normal Action',
@@ -100,6 +124,7 @@ export function TaskPlanCard({
               </div>
 
               <div className="step-item__meta">
+                <span>Stage: {getExecutionStageLabel(step)}</span>
                 <span>Permission: {step.permissionLevel}</span>
                 {step.dependsOn.length > 0 && (
                   <span>Depends on: {step.dependsOn.join(', ')}</span>

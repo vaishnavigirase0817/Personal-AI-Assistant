@@ -22,23 +22,15 @@ export function Sidebar({
     <aside className={`sidebar ${isCollapsed ? 'sidebar--collapsed' : ''}`} aria-label="Sidebar">
       <div className="sidebar__header">
         <div className="brand">
-          <div className="brand__logo" aria-hidden="true">
-            <svg viewBox="0 0 32 32" width="22" height="22">
-              <circle
-                cx="16"
-                cy="16"
-                r="13"
-                fill="none"
-                stroke="#0284c7"
-                strokeWidth="1.8"
-                strokeDasharray="18 6"
-              />
-              <circle cx="16" cy="16" r="6" fill="#0ea5e9" opacity="0.9" />
-            </svg>
-          </div>
+          <img
+            src="./astrix-logo.png"
+            alt={assistantName}
+            className={`astrix-logo ${
+              isCollapsed ? 'astrix-logo--sidebar-collapsed' : 'astrix-logo--sidebar'
+            }`}
+          />
           {!isCollapsed && (
             <div className="brand__text">
-              <span className="brand__name">{assistantName}</span>
               <span className="brand__tag">Automation Core</span>
             </div>
           )}

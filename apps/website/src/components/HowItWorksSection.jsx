@@ -1,33 +1,33 @@
 const STEPS = [
   {
     step: '01',
-    title: 'Speak or Type an Instruction',
-    detail:
-      'Give ASTRIX a complete natural-language goal such as opening folders, filtering PDFs, or setting up a code project.',
+    title: 'Download',
+    detail: 'Download the verified ASTRIX installer for your operating system once published.',
   },
   {
     step: '02',
-    title: 'AI Understands Intent',
-    detail:
-      'Extracts the target applications, files, parameters, and dependencies—identifying when clarification or extra confirmation is needed.',
+    title: 'Install',
+    detail: 'Install the signed desktop application cleanly on your authorized device.',
   },
   {
     step: '03',
-    title: 'Automation Engine Creates a Plan',
-    detail:
-      'Builds an ordered sequence of typed action contracts classified into Normal, Financial, Authentication, or High-Impact risk levels.',
+    title: 'Sign In',
+    detail: 'Create an account or sign in securely with Firebase Authentication.',
   },
   {
     step: '04',
-    title: 'Authorized Device Agent Executes',
-    detail:
-      'Runs permitted actions locally on your authorized Windows machine using allowlisted OS APIs—never arbitrary PowerShell or shell strings.',
+    title: 'Connect Your Device',
+    detail: 'Register your device under your account and configure your permission boundaries.',
   },
   {
     step: '05',
-    title: 'ASTRIX Verifies Completion',
-    detail:
-      'Validates real outcomes on disk or process launch and reports exact completion or any blocked/failed step honestly.',
+    title: 'Give Commands',
+    detail: 'Pick Voice mode (Tab+V) or typed Command mode (Tab+C) to issue natural instructions.',
+  },
+  {
+    step: '06',
+    title: 'Get Things Done',
+    detail: 'ASTRIX executes permitted Windows actions locally and verifies actual results.',
   },
 ];
 
@@ -36,15 +36,15 @@ export function HowItWorksSection() {
     <section id="how-it-works" className="section">
       <div className="container">
         <div className="section-header">
-          <span className="section-eyebrow">Architecture Flow</span>
-          <h2 className="section-title">How ASTRIX turns instructions into verified actions</h2>
+          <span className="section-eyebrow">How It Works</span>
+          <h2 className="section-title">From download to verified desktop automation</h2>
           <p className="section-subtitle">
-            Strict separation between intent planning, permission enforcement, and local device
-            execution keeps every step accountable.
+            Six transparent steps connect your account, your device authorization, and local task
+            execution.
           </p>
         </div>
 
-        <ol className="pipeline-grid">
+        <ol className="pipeline-grid pipeline-grid--6">
           {STEPS.map((item) => (
             <li key={item.step} className="pipeline-card">
               <span className="pipeline-card__num">{item.step}</span>

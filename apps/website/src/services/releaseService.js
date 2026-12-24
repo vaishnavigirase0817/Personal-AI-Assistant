@@ -40,7 +40,7 @@ export function getStaticReleaseManifest() {
 
 export async function fetchReleaseManifest() {
   if (!API_BASE_URL) {
-    return { manifest: getStaticReleaseManifest(), source: 'manifest' };
+    return { manifest: getStaticReleaseManifest(), source: 'manifest', apiError: null };
   }
 
   const controller = new AbortController();
@@ -56,11 +56,15 @@ export async function fetchReleaseManifest() {
     }
     const json = await response.json();
     if (!json || !json.platforms) {
-      throw new Error('Invalid release payload');
+      throw new Error('Invalid release manifest payload');
     }
-    return { manifest: normalizeManifest(json), source: 'backend-api' };
-  } catch {
-    return { manifest: getStaticReleaseManifest(), source: 'manifest' };
+    return { manifest: normalizeManifest(json), source: 'backend-api', apiError: null };
+  } catch (error) {
+    return {
+      manifest: getStaticReleaseManifest(),
+      source: 'manifest-fallback',
+      apiError: error?.message || 'Release API unreachable',
+    };
   } finally {
     clearTimeout(timer);
   }
