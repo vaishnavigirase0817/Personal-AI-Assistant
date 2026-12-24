@@ -41,6 +41,17 @@ function errorHandler(err, _req, res, _next) {
     });
   }
 
+  if (err && err.code === 5 && String(err.message || '').includes('NOT_FOUND')) {
+    return res.status(503).json({
+      ok: false,
+      error: {
+        code: 'FIRESTORE_DATABASE_NOT_CREATED',
+        message:
+          'Cloud Firestore (default) database is not created in the configured Firebase project yet. Create the Firestore database in Firebase Console.',
+      },
+    });
+  }
+
   // Never log raw request headers or tokens in error output.
   console.error('[backend] Unexpected error:', err && err.message ? err.message : err);
   return res.status(500).json({

@@ -5,69 +5,90 @@
   "repositoryUrl": "https://github.com/vaishnavigirase0817/Personal-AI-Assistant",
   "releasesPageUrl": "https://github.com/vaishnavigirase0817/Personal-AI-Assistant/releases",
   "latestPublishedVersion": null,
-  "developmentPhase": "Phase 3 Complete — Public installers not yet published",
+  "latestReleaseDate": null,
+  "developmentPhase": "Active Development — Public installers not yet published",
   "securityPolicy": {
     "httpsOnly": true,
     "checksumAlgorithm": "SHA-256",
-    "autoExecution": false
+    "autoExecution": false,
+    "checksumVsSignatureNote": "SHA-256 verifies that the downloaded file was not corrupted or tampered with after release publication; OS code signing verifies publisher identity at OS installation time."
   },
   "platforms": {
     "windows": {
       "platform": "windows",
       "label": "Windows",
-      "summary": "Windows desktop core is under active development in apps/desktop. No signed public installer has been published yet.",
+      "summary": "Windows desktop application is in active development. No signed public NSIS installer has been published yet.",
       "overallStatus": "not_yet_available",
+      "requirementsNote": "Planned installer format: Windows NSIS (.exe) 64-bit (x64) for Windows 10 (1909+) and Windows 11. Unsigned test builds will be clearly labeled until a code-signing certificate is configured.",
       "variants": [
         {
-          "id": "win11-x64",
-          "osLabel": "Windows 11 (64-bit)",
+          "id": "win-x64",
+          "osLabel": "Windows 10 / 11 (64-bit x64)",
           "architecture": "x64",
-          "minOsVersion": "Windows 11 (21H2 or later)",
+          "minOsVersion": "Windows 10 (1909 or later) / Windows 11",
           "version": null,
+          "releaseDate": null,
+          "fileName": null,
           "status": "not_yet_available",
+          "signingStatus": "unsigned",
           "installerFormat": ".exe (NSIS)",
           "installerUrl": null,
           "fileSizeBytes": null,
           "fileSizeDisplay": null,
           "sha256": null,
-          "releaseNotes": "Awaiting signed Windows 11 64-bit installer build and GitHub Release publication."
-        },
-        {
-          "id": "win10-x64",
-          "osLabel": "Windows 10 (64-bit)",
-          "architecture": "x64",
-          "minOsVersion": "Windows 10 (1909 or later)",
-          "version": null,
-          "status": "not_yet_available",
-          "installerFormat": ".exe (NSIS)",
-          "installerUrl": null,
-          "fileSizeBytes": null,
-          "fileSizeDisplay": null,
-          "sha256": null,
-          "releaseNotes": "Awaiting signed Windows 10 64-bit installer build and GitHub Release publication."
+          "releaseNotes": "Awaiting electron-builder NSIS packaging approval and GitHub Release publication."
         }
       ]
     },
     "android": {
       "platform": "android",
       "label": "Android",
-      "summary": "Android companion device agent is scheduled for Phase 7.",
+      "summary": "Android companion device agent is planned and has not been built or published yet.",
       "overallStatus": "coming_soon",
-      "requirementsNote": "Will require Android 10+ and explicit per-permission user authorization (intents, deep links, and device pairing). Signed APK or Play Store release is not published yet.",
+      "requirementsNote": "Planned requirements: Android 10 (API 29+) with explicit permission consent for intents and deep links. Signed APK / Google Play release is not yet available.",
       "variants": [
         {
           "id": "android-arm64",
-          "osLabel": "Android (APK / Play Store)",
+          "osLabel": "Android (arm64-v8a)",
           "architecture": "arm64-v8a",
           "minOsVersion": "Android 10 (API 29)",
           "version": null,
+          "releaseDate": null,
+          "fileName": null,
           "status": "coming_soon",
+          "signingStatus": "not_applicable",
           "installerFormat": "Signed APK / Google Play",
           "installerUrl": null,
           "fileSizeBytes": null,
           "fileSizeDisplay": null,
           "sha256": null,
-          "releaseNotes": "Android device agent has not been built or signed yet."
+          "releaseNotes": "Android companion application is coming soon."
+        }
+      ]
+    },
+    "macos": {
+      "platform": "macos",
+      "label": "macOS",
+      "summary": "macOS desktop package (.dmg) is not yet available.",
+      "overallStatus": "coming_soon",
+      "requirementsNote": "macOS distribution will be enabled only after an Apple Developer-signed and notarized build is published.",
+      "variants": [
+        {
+          "id": "macos-universal",
+          "osLabel": "macOS (Apple Silicon & Intel)",
+          "architecture": "universal",
+          "minOsVersion": "macOS 13 Ventura+",
+          "version": null,
+          "releaseDate": null,
+          "fileName": null,
+          "status": "coming_soon",
+          "signingStatus": "not_applicable",
+          "installerFormat": ".dmg (Signed & Notarized)",
+          "installerUrl": null,
+          "fileSizeBytes": null,
+          "fileSizeDisplay": null,
+          "sha256": null,
+          "releaseNotes": "macOS agent and notarized build are coming soon."
         }
       ]
     },
@@ -76,67 +97,50 @@
       "label": "iOS",
       "summary": "iOS companion application has not been published to the App Store.",
       "overallStatus": "coming_soon",
-      "requirementsNote": "App Store availability will be shown only after an official App Store release is published.",
+      "requirementsNote": "Official App Store link will be published only after App Store review and release.",
       "variants": [
         {
-          "id": "ios-universal",
+          "id": "ios-arm64",
           "osLabel": "iOS / iPadOS (App Store)",
           "architecture": "arm64",
           "minOsVersion": "iOS 16+",
           "version": null,
+          "releaseDate": null,
+          "fileName": null,
           "status": "coming_soon",
+          "signingStatus": "not_applicable",
           "installerFormat": "App Store",
           "installerUrl": null,
           "fileSizeBytes": null,
           "fileSizeDisplay": null,
           "sha256": null,
-          "releaseNotes": "iOS application is planned and not yet published."
-        }
-      ]
-    },
-    "macos": {
-      "platform": "macos",
-      "label": "macOS",
-      "summary": "Signed and notarized macOS installer is not yet available.",
-      "overallStatus": "coming_soon",
-      "requirementsNote": "macOS installer will be offered only after Apple Developer signing and notarization.",
-      "variants": [
-        {
-          "id": "macos-universal",
-          "osLabel": "macOS (Apple Silicon & Intel)",
-          "architecture": "universal",
-          "minOsVersion": "macOS 13 Ventura+",
-          "version": null,
-          "status": "coming_soon",
-          "installerFormat": ".dmg (Signed & Notarized)",
-          "installerUrl": null,
-          "fileSizeBytes": null,
-          "fileSizeDisplay": null,
-          "sha256": null,
-          "releaseNotes": "macOS agent and notarized build are not yet available."
+          "releaseNotes": "iOS companion application is planned and not yet published."
         }
       ]
     },
     "linux": {
       "platform": "linux",
       "label": "Linux",
-      "summary": "Linux desktop packages (.AppImage / .deb) are not yet available.",
+      "summary": "Linux desktop packages (.AppImage / .deb) are not yet supported or published.",
       "overallStatus": "not_yet_available",
-      "requirementsNote": "Linux packages will be listed only when verified builds are published.",
+      "requirementsNote": "Linux packages will be listed only when tested, verifiable packages exist.",
       "variants": [
         {
           "id": "linux-x64",
-          "osLabel": "Linux (64-bit)",
+          "osLabel": "Linux (x86_64)",
           "architecture": "x86_64",
           "minOsVersion": "Ubuntu 22.04+ / equivalent",
           "version": null,
+          "releaseDate": null,
+          "fileName": null,
           "status": "not_yet_available",
+          "signingStatus": "not_applicable",
           "installerFormat": ".AppImage / .deb",
           "installerUrl": null,
           "fileSizeBytes": null,
           "fileSizeDisplay": null,
           "sha256": null,
-          "releaseNotes": "Linux build is not yet published."
+          "releaseNotes": "Linux build is not yet supported."
         }
       ]
     }

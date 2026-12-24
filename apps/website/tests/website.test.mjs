@@ -23,8 +23,9 @@ describe('ASTRIX Website OS Detection & Release Security', () => {
       },
     });
     assert.equal(detected.os, 'windows');
-    assert.equal(detected.label, 'Windows 11');
-    assert.equal(detected.architectureHint, 'x86 (64-bit)');
+    assert.equal(detected.label, 'Windows 11 (estimated)');
+    assert.equal(detected.architectureHint, 'x64 (estimate)');
+    assert.equal(detected.isEstimated, true);
   });
 
   it('detects Android, iOS, macOS, Linux, and Unknown cleanly', async () => {

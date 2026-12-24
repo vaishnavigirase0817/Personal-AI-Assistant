@@ -1,12 +1,13 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { resolveSharedFile } = require('./sharedLoader.cjs');
 const {
   AUTH_TARGETS,
   FINANCIAL_APPS,
   createActionResult,
   validateActionRequest,
-} = require('../../../shared/actions.cjs');
+} = require(resolveSharedFile('actions.cjs'));
 
 function executableExists(candidatePath) {
   if (fs.existsSync(candidatePath)) {

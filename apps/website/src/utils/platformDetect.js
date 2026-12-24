@@ -1,4 +1,4 @@
-export const PLATFORM_ORDER = ['windows', 'android', 'ios', 'macos', 'linux'];
+export const PLATFORM_ORDER = ['windows', 'android', 'macos', 'ios', 'linux'];
 
 export function getPlatformDisplayStatus(platformKey, entry) {
   if (entry?.overallStatus === 'available') {
@@ -38,6 +38,74 @@ export function isSafeDownloadableVariant(variant) {
   );
 }
 
+export function isOfficialIosDistributionVariant(variant) {
+  if (!variant || typeof variant !== 'object') {
+    return false;
+  }
+  if (variant.status !== 'available' || !isValidHttpsUrl(variant.installerUrl)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(variant.installerUrl.trim());
+    if (/\.apk$/i.test(parsed.pathname)) {
+      return false;
+    }
+    return (
+      parsed.hostname === 'apps.apple.com' ||
+      parsed.hostname.endsWith('.apps.apple.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getDetectedArchKey(detectedPlatform) {
+  const hint = (detectedPlatform?.architectureHint || '').toLowerCase();
+  if (!hint) return null;
+  if (hint.includes('x64') || hint.includes('64-bit')) {
+    return 'x64';
+  }
+  if (hint.includes('arm64')) {
+    return 'arm64';
+  }
+  if (hint.includes('armv7')) {
+    return 'armv7';
+  }
+  if (hint.includes('x86') || hint.includes('32-bit')) {
+    return 'x86';
+  }
+  return null;
+}
+
+export function isMobilePlatform(os) {
+  return os === 'android' || os === 'ios';
+}
+
+export function normalizeArchitectureHint(rawArch, rawBitness, ua = '') {
+  const arch = (rawArch || '').toLowerCase();
+  const bitness = String(rawBitness || '').trim();
+  const lowerUa = (ua || '').toLowerCase();
+
+  if (arch === 'arm') {
+    return bitness === '32' ? 'armv7 (estimate)' : 'arm64 (estimate)';
+  }
+  if (arch === 'x86') {
+    if (bitness === '64') {
+      return 'x64 (estimate)';
+    }
+    if (bitness === '32') {
+      return 'x86 32-bit (estimate)';
+    }
+  }
+  if (/aarch64|arm64/.test(lowerUa)) {
+    return 'arm64 (estimate)';
+  }
+  if (/win64|wow64|x86_64|amd64|x64/.test(lowerUa)) {
+    return 'x64 (estimate)';
+  }
+  return null;
+}
+
 export async function detectVisitorPlatform(
   nav = typeof navigator !== 'undefined' ? navigator : null,
 ) {
@@ -47,6 +115,7 @@ export async function detectVisitorPlatform(
       label: 'Unknown Device',
       architectureHint: null,
       windowsEditionHint: null,
+      isEstimated: true,
       detectionMethod: 'none',
     };
   }
@@ -55,7 +124,7 @@ export async function detectVisitorPlatform(
   const rawPlatform = (uaData?.platform || nav.platform || '').toLowerCase();
   const ua = (nav.userAgent || '').toLowerCase();
 
-  let architectureHint = null;
+  let architectureHint = normalizeArchitectureHint(null, null, ua);
   let windowsEditionHint = null;
 
   if (uaData && typeof uaData.getHighEntropyValues === 'function') {
@@ -65,15 +134,14 @@ export async function detectVisitorPlatform(
         'bitness',
         'platformVersion',
       ]);
-      if (hints.architecture) {
-        architectureHint = hints.bitness
-          ? `${hints.architecture} (${hints.bitness}-bit)`
-          : hints.architecture;
+      const clientArch = normalizeArchitectureHint(hints.architecture, hints.bitness, ua);
+      if (clientArch) {
+        architectureHint = clientArch;
       }
       if (rawPlatform.includes('win') && hints.platformVersion) {
         const major = Number.parseInt(String(hints.platformVersion).split('.')[0], 10);
-        if (Number.isFinite(major)) {
-          windowsEditionHint = major >= 13 ? 'Windows 11' : 'Windows 10';
+        if (Number.isFinite(major) && major > 0) {
+          windowsEditionHint = major >= 13 ? 'Windows 11 (estimated)' : 'Windows 10 (estimated)';
         }
       }
     } catch {
@@ -87,6 +155,7 @@ export async function detectVisitorPlatform(
       label: 'Android',
       architectureHint,
       windowsEditionHint: null,
+      isEstimated: true,
       detectionMethod: uaData?.platform ? 'userAgentData' : 'userAgent',
     };
   }
@@ -103,8 +172,9 @@ export async function detectVisitorPlatform(
     return {
       os: 'ios',
       label: 'iOS / iPadOS',
-      architectureHint: 'arm64',
+      architectureHint: 'arm64 (estimate)',
       windowsEditionHint: null,
+      isEstimated: true,
       detectionMethod: 'platform',
     };
   }
@@ -112,9 +182,10 @@ export async function detectVisitorPlatform(
   if (rawPlatform.includes('win') || ua.includes('windows')) {
     return {
       os: 'windows',
-      label: windowsEditionHint || 'Windows',
-      architectureHint: architectureHint || (ua.includes('win64') || ua.includes('wow64') ? 'x64 (64-bit)' : null),
+      label: windowsEditionHint || 'Windows (version estimated)',
+      architectureHint,
       windowsEditionHint,
+      isEstimated: true,
       detectionMethod: uaData?.platform ? 'userAgentData' : 'platform',
     };
   }
@@ -125,6 +196,7 @@ export async function detectVisitorPlatform(
       label: 'macOS',
       architectureHint,
       windowsEditionHint: null,
+      isEstimated: true,
       detectionMethod: uaData?.platform ? 'userAgentData' : 'platform',
     };
   }
@@ -135,6 +207,7 @@ export async function detectVisitorPlatform(
       label: 'Linux',
       architectureHint,
       windowsEditionHint: null,
+      isEstimated: true,
       detectionMethod: uaData?.platform ? 'userAgentData' : 'platform',
     };
   }
@@ -144,6 +217,7 @@ export async function detectVisitorPlatform(
     label: 'Unknown Device',
     architectureHint: null,
     windowsEditionHint: null,
+    isEstimated: true,
     detectionMethod: 'fallback',
   };
 }

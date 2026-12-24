@@ -1,7 +1,11 @@
 import localReleaseManifest from '../../../../shared/releases.json' with { type: 'json' };
 import { isSafeDownloadableVariant } from '../utils/platformDetect.js';
 
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const RAW_API_BASE = (import.meta.env?.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+const isProdBuild = Boolean(import.meta.env?.PROD);
+const isLoopbackUrl = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(RAW_API_BASE);
+// Never call localhost API from a deployed production website build
+const API_BASE_URL = isProdBuild && isLoopbackUrl ? '' : RAW_API_BASE;
 
 function normalizeManifest(rawManifest) {
   const platforms = {};

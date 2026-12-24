@@ -4,7 +4,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const electron = require('electron');
-const { createActionResult, validateActionRequest } = require('../../../shared/actions.cjs');
+const { resolveSharedFile } = require('./sharedLoader.cjs');
+const { createActionResult, validateActionRequest } = require(resolveSharedFile('actions.cjs'));
 const { executeDeviceAction } = require('./deviceAgent.cjs');
 const { startGooglePkceSignIn } = require('./oauthGoogle.cjs');
 const { createSessionAuthManager } = require('./sessionAuth.cjs');
@@ -45,6 +46,8 @@ function readDesktopPublicEnv() {
   const result = {
     apiBaseUrl: 'http://127.0.0.1:4000/api',
     firebaseProjectId: '',
+    firebaseAuthDomain: '',
+    googleOAuthClientId: '',
   };
   const envPath = path.resolve(__dirname, '..', '.env');
   if (!fs.existsSync(envPath)) {
@@ -68,6 +71,10 @@ function readDesktopPublicEnv() {
         result.apiBaseUrl = val;
       } else if (key === 'VITE_FIREBASE_PROJECT_ID' && val) {
         result.firebaseProjectId = val;
+      } else if (key === 'VITE_FIREBASE_AUTH_DOMAIN' && val) {
+        result.firebaseAuthDomain = val;
+      } else if (key === 'VITE_GOOGLE_OAUTH_CLIENT_ID' && val) {
+        result.googleOAuthClientId = val;
       }
     }
   } catch {
@@ -95,12 +102,24 @@ const BACKEND_CONNECT_ORIGINS = Array.from(
   ]),
 ).join(' ');
 
+const FIREBASE_AUTH_DOMAIN = (
+  desktopEnvConfig.firebaseAuthDomain ||
+  (desktopEnvConfig.firebaseProjectId && !desktopEnvConfig.firebaseProjectId.includes('your-')
+    ? `${desktopEnvConfig.firebaseProjectId}.firebaseapp.com`
+    : '')
+).toLowerCase();
+
+const FIREBASE_FRAME_SRC = FIREBASE_AUTH_DOMAIN
+  ? `'self' https://${FIREBASE_AUTH_DOMAIN}`
+  : "'self'";
+
 const PROD_CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self'",
   "img-src 'self' data: https://lh3.googleusercontent.com",
   "font-src 'self'",
+  `frame-src ${FIREBASE_FRAME_SRC}`,
   `connect-src 'self' ${BACKEND_CONNECT_ORIGINS}`,
   "object-src 'none'",
   "base-uri 'self'",
@@ -110,10 +129,11 @@ const PROD_CSP = [
 
 const DEV_CSP = [
   `default-src 'self' ${DEV_SERVER_ORIGIN}`,
-  `script-src 'self' 'unsafe-inline' ${DEV_SERVER_ORIGIN}`,
+  `script-src 'self' 'unsafe-inline' ${DEV_SERVER_ORIGIN} https://apis.google.com`,
   `style-src 'self' 'unsafe-inline' ${DEV_SERVER_ORIGIN}`,
   `img-src 'self' data: ${DEV_SERVER_ORIGIN} https://lh3.googleusercontent.com`,
   `font-src 'self' ${DEV_SERVER_ORIGIN}`,
+  `frame-src ${FIREBASE_FRAME_SRC} ${DEV_SERVER_ORIGIN}`,
   `connect-src 'self' ${DEV_SERVER_ORIGIN} ws://127.0.0.1:5173 ${BACKEND_CONNECT_ORIGINS}`,
   "object-src 'none'",
   "base-uri 'self'",
@@ -222,10 +242,56 @@ function isAllowedNavigation(navigationUrl) {
   }
 }
 
+function isAllowedAuthPopupUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (FIREBASE_AUTH_DOMAIN && host === FIREBASE_AUTH_DOMAIN && parsed.pathname.startsWith('/__/auth/')) {
+      return true;
+    }
+    return host === 'accounts.google.com';
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedAuthPopupNavigation(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return (
+      (FIREBASE_AUTH_DOMAIN && host === FIREBASE_AUTH_DOMAIN) ||
+      host === 'accounts.google.com' ||
+      host === 'accounts.youtube.com' ||
+      host.endsWith('.google.com') ||
+      host.endsWith('.googleapis.com') ||
+      host.endsWith('.gstatic.com') ||
+      host.endsWith('.firebaseapp.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 function configureSecurityPolicies() {
   const activeCsp = isDev ? DEV_CSP : PROD_CSP;
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const isLocalAppDocument = isDev
+      ? typeof details.url === 'string' && details.url.startsWith(DEV_SERVER_ORIGIN)
+      : typeof details.url === 'string' && details.url.startsWith('file://');
+
+    if (!isLocalAppDocument) {
+      callback({ responseHeaders: details.responseHeaders });
+      return;
+    }
+
     const responseHeaders = { ...details.responseHeaders };
     responseHeaders['Content-Security-Policy'] = [activeCsp];
     callback({ responseHeaders });
@@ -296,6 +362,7 @@ function registerIpcHandlers() {
     return {
       ok: true,
       bridgeReady: true,
+      appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.1.0',
       platform: process.platform,
       sessionAuthorized: sessionStatus.authenticated,
       uid: sessionStatus.uid,
@@ -312,10 +379,25 @@ function registerIpcHandlers() {
 
   ipcMain.handle('assistant:google-signin', async (event, payload) => {
     if (!isAuthorizedSender(event)) {
-      throw new Error('Unauthorized IPC sender.');
+      return { ok: false, error: 'Unauthorized IPC sender.' };
     }
-    const clientId = payload && typeof payload.clientId === 'string' ? payload.clientId : '';
-    return startGooglePkceSignIn({ clientId, shell });
+    const requestedClientId =
+      payload && typeof payload.clientId === 'string' && payload.clientId.trim()
+        ? payload.clientId.trim()
+        : desktopEnvConfig.googleOAuthClientId;
+
+    try {
+      const result = await startGooglePkceSignIn({ clientId: requestedClientId, shell });
+      return {
+        ok: true,
+        idToken: result?.idToken || '',
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error?.message || 'Google Sign-In failed.',
+      };
+    }
   });
 
   ipcMain.handle('assistant:authorize-session', async (event, payload) => {
@@ -460,6 +542,15 @@ function registerIpcHandlers() {
   });
 }
 
+function resolveWindowIconPath() {
+  const candidates = [
+    path.resolve(__dirname, '..', 'build', 'icon.png'),
+    path.resolve(__dirname, '..', 'dist', 'astrix-logo.png'),
+    path.resolve(__dirname, '..', 'public', 'astrix-logo.png'),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
+}
+
 function createMainWindow() {
   const window = new BrowserWindow({
     width: 1440,
@@ -469,7 +560,7 @@ function createMainWindow() {
     show: false,
     backgroundColor: '#f8fafc',
     title: 'ASTRIX — AI Device Automation',
-    icon: path.resolve(__dirname, '..', 'public', 'astrix-logo.png'),
+    icon: resolveWindowIconPath(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -483,7 +574,46 @@ function createMainWindow() {
     target: isDev ? DEV_SERVER_URL : 'dist/index.html',
   });
 
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    if (isDev && isAllowedAuthPopupUrl(url)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          parent: window,
+          modal: false,
+          autoHideMenuBar: true,
+          backgroundColor: '#ffffff',
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            webSecurity: true,
+          },
+        },
+      };
+    }
+    return { action: 'deny' };
+  });
+
+  window.webContents.on('did-create-window', (childWindow) => {
+    childWindow.setMenuBarVisibility(false);
+    const baseUa = childWindow.webContents.getUserAgent();
+    const cleanChromeUa = baseUa
+      .replace(/\s*Electron\/[^\s]+/gi, '')
+      .replace(/\s*desktop\/[^\s]+/gi, '');
+    childWindow.webContents.setUserAgent(cleanChromeUa);
+
+    childWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    childWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
+    childWindow.webContents.on('will-navigate', (event, targetUrl) => {
+      if (!isAllowedAuthPopupNavigation(targetUrl)) {
+        console.warn('[electron] Blocked unexpected auth popup navigation:', targetUrl);
+        event.preventDefault();
+      }
+    });
+  });
 
   window.webContents.on('will-attach-webview', (event) => {
     console.warn('[electron] Blocked webview attachment.');

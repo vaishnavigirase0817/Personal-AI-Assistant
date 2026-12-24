@@ -49,6 +49,7 @@ function buildPublicReleasePayload() {
     repositoryUrl: releaseManifest.repositoryUrl,
     releasesPageUrl: releaseManifest.releasesPageUrl,
     latestPublishedVersion: releaseManifest.latestPublishedVersion,
+    latestReleaseDate: releaseManifest.latestReleaseDate || null,
     developmentPhase: releaseManifest.developmentPhase,
     securityPolicy: releaseManifest.securityPolicy,
     platforms,
@@ -72,6 +73,7 @@ function createReleaseRoutes() {
           productName: payload.productName,
           publisher: payload.publisher,
           latestPublishedVersion: payload.latestPublishedVersion,
+          latestReleaseDate: payload.latestReleaseDate,
           securityPolicy: payload.securityPolicy,
           platform: payload.platforms[key],
         });

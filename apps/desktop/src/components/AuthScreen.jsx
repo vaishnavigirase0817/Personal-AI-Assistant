@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   isFirebaseConfigured,
+  isGoogleOAuthConfigured,
   mapFirebaseAuthError,
   missingFirebaseKeys,
   registerWithEmail,
@@ -96,6 +97,15 @@ export function AuthScreen({ sessionNotice = '' }) {
     setSuccessMessage('');
     if (!isFirebaseConfigured) {
       setErrorMessage('Configure Firebase in apps/desktop/.env before signing in.');
+      return;
+    }
+
+    const isFileProtocol = typeof window !== 'undefined' && window.location?.protocol === 'file:';
+    const isElectronDesktop = Boolean(typeof window !== 'undefined' && window.desktopAPI?.startGoogleSignIn);
+    if (isElectronDesktop && isFileProtocol && !isGoogleOAuthConfigured) {
+      setErrorMessage(
+        'Google Sign-In in packaged file:// builds requires VITE_GOOGLE_OAUTH_CLIENT_ID in apps/desktop/.env. You can sign in or create an account with Email & Password immediately.',
+      );
       return;
     }
 

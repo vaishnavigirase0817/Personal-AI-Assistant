@@ -235,6 +235,7 @@ function App() {
       deviceName: 'Browser Preview',
       platform: 'win32',
     };
+    let detectedVersion = '0.1.0';
     if (desktopApi && typeof desktopApi.getDeviceIdentity === 'function') {
       try {
         identity = await desktopApi.getDeviceIdentity();
@@ -242,12 +243,22 @@ function App() {
         // Use fallback identity
       }
     }
+    if (desktopApi && typeof desktopApi.getBridgeStatus === 'function') {
+      try {
+        const statusInfo = await desktopApi.getBridgeStatus();
+        if (typeof statusInfo?.appVersion === 'string' && statusInfo.appVersion.trim()) {
+          detectedVersion = statusInfo.appVersion.trim();
+        }
+      } catch {
+        // Keep default version
+      }
+    }
 
     await apiClient.registerDevice({
       deviceId: identity.deviceId,
       deviceName: identity.deviceName,
       platform: identity.platform || 'win32',
-      appVersion: '0.0.0',
+      appVersion: detectedVersion,
     });
     const listRes = await apiClient.listDevices();
     setDevices(listRes.devices || []);
@@ -383,14 +394,18 @@ function App() {
         setConversations([localConv]);
         setActiveConversationId(localConv.id);
         const isServerMissingFirebase =
+          error?.code === 'FIREBASE_NOT_CONFIGURED' ||
           error?.code === 'AUTH_NOT_CONFIGURED' ||
           error?.code === 'FIRESTORE_NOT_CONFIGURED' ||
+          error?.code === 'FIRESTORE_DATABASE_NOT_CREATED' ||
           error?.status === 503;
 
         setBackendNotice(
-          isServerMissingFirebase
-            ? 'Backend server is running, but Firebase Admin credentials are not configured in backend/.env yet (HTTP 503). Cloud sync is paused; Electron local device actions still run after sign-in.'
-            : `Backend server is offline (${error.message}). Start backend/npm run dev for cloud sync; Electron local execution stays available.`,
+          error?.code === 'FIRESTORE_DATABASE_NOT_CREATED'
+            ? 'Backend server is running and Firebase Auth succeeded, but Cloud Firestore (default) database is not created yet in Firebase Console. Create Firestore Database to enable cloud sync; local Electron actions remain available.'
+            : isServerMissingFirebase
+              ? 'Backend server is running, but Firebase Admin credentials are not configured in backend/.env yet (HTTP 503). Cloud sync is paused; Electron local device actions still run after sign-in.'
+              : `Backend server is offline (${error.message}). Start backend/npm run dev for cloud sync; Electron local execution stays available.`,
         );
         const fallbackMode = readLocalPreferredMode(firebaseUser.uid);
         setPreferredMode(fallbackMode);
@@ -964,7 +979,7 @@ function App() {
     }
 
     const requestSeq = ++assistantNameSeqRef.current;
-    const sanitizedName = nextName.trim() || 'Personal AI';
+    const sanitizedName = nextName.trim() || 'ASTRIX';
 
     assistantNameDebounceRef.current = setTimeout(async () => {
       assistantNameDebounceRef.current = null;

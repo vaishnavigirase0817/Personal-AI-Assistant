@@ -390,6 +390,8 @@ describe('Phase 1 Electron Security Configuration Verification', () => {
     assert.match(mainSource, /setWindowOpenHandler/);
     assert.match(mainSource, /will-navigate/);
     assert.match(mainSource, /requestSingleInstanceLock/);
+    assert.match(mainSource, /"script-src 'self'"/);
+    assert.match(mainSource, /https:\/\/apis\.google\.com/);
 
     assert.equal(preloadSource.includes('require(\'fs\')'), false);
     assert.equal(preloadSource.includes('require(\'child_process\')'), false);

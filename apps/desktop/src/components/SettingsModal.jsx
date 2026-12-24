@@ -349,7 +349,7 @@ export function SettingsModal({
                   className="setting-input"
                   value={assistantName}
                   onChange={(event) => onChangeAssistantName(event.target.value)}
-                  placeholder="Personal AI"
+                  placeholder="ASTRIX"
                 />
               </label>
 

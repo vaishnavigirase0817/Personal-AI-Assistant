@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createApp } = require('../src/app');
+const { errorHandler } = require('../src/middleware/errorHandler');
 
 function createInMemoryFirestore() {
   const store = new Map();
@@ -439,6 +440,7 @@ describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
     const filtered = await request('GET', '/releases?platform=windows');
     assert.equal(filtered.status, 200);
     assert.equal(filtered.body.platform.platform, 'windows');
+    assert.ok('latestReleaseDate' in filtered.body);
 
     const badFilter = await request('GET', '/releases?platform=solaris');
     assert.equal(badFilter.status, 400);
@@ -583,5 +585,25 @@ describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
     });
     assert.equal(afterReload.status, 200);
     assert.equal(afterReload.body.messages.length, 0);
+  });
+
+  it('maps missing Cloud Firestore default database gRPC code 5 NOT_FOUND to 503 FIRESTORE_DATABASE_NOT_CREATED', () => {
+    let statusCode = null;
+    let body = null;
+    const res = {
+      status(code) {
+        statusCode = code;
+        return this;
+      },
+      json(payload) {
+        body = payload;
+        return this;
+      },
+    };
+    const grpcNotFound = Object.assign(new Error('5 NOT_FOUND: '), { code: 5 });
+    errorHandler(grpcNotFound, {}, res, () => {});
+    assert.equal(statusCode, 503);
+    assert.equal(body?.ok, false);
+    assert.equal(body?.error?.code, 'FIRESTORE_DATABASE_NOT_CREATED');
   });
 });

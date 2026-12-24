@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { ApiClientError, createApiClient } from '../src/services/apiClient.js';
 import { executeActionSafely, inspectDesktopBridge } from '../src/services/desktopBridge.js';
+import { mapFirebaseAuthError, signInWithGoogle } from '../src/services/firebase.js';
 
 describe('ASTRIX Desktop Bridge Runtime & Safety Checks', () => {
   it('identifies Browser Preview mode vs incomplete bridge vs healthy Electron bridge', () => {
@@ -81,5 +83,70 @@ describe('ASTRIX Desktop Bridge Runtime & Safety Checks', () => {
     );
     assert.equal(timedOut.ok, false);
     assert.match(timedOut.message, /timed out/i);
+  });
+
+  it('handles non-JSON 5xx responses without falsely expiring the user session', async () => {
+    let sessionExpiredCalls = 0;
+    const client = createApiClient({
+      getIdTokenFn: async () => 'mock-id-token',
+      fetchFn: async () => ({
+        ok: false,
+        status: 502,
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      }),
+    });
+    client.setSessionExpiredHandler(() => {
+      sessionExpiredCalls += 1;
+    });
+
+    await assert.rejects(
+      () => client.getProfile(),
+      (err) => err instanceof ApiClientError && err.status === 502 && err.code === 'API_ERROR',
+    );
+    assert.equal(sessionExpiredCalls, 0);
+  });
+
+  it('handles file:// packaged Google OAuth requirement and Electron IPC failures cleanly', async () => {
+    let ipcCalled = false;
+    await assert.rejects(
+      () =>
+        signInWithGoogle({
+          clientId: 'your-google-oauth-client-id.apps.googleusercontent.com',
+          win: {
+            location: { protocol: 'file:' },
+            desktopAPI: {
+              startGoogleSignIn: async () => {
+                ipcCalled = true;
+                return { ok: true, idToken: 'unused' };
+              },
+            },
+          },
+        }),
+      /VITE_GOOGLE_OAUTH_CLIENT_ID/,
+    );
+    assert.equal(ipcCalled, false);
+
+    await assert.rejects(
+      () =>
+        signInWithGoogle({
+          clientId: '1234567890-validclientid.apps.googleusercontent.com',
+          win: {
+            desktopAPI: {
+              startGoogleSignIn: async () => ({
+                ok: false,
+                error: 'Google Sign-In timed out. Please try again.',
+              }),
+            },
+          },
+        }),
+      /timed out/i,
+    );
+
+    const cleaned = mapFirebaseAuthError(
+      new Error("Error invoking remote method 'assistant:google-signin': Error: Custom OAuth message"),
+    );
+    assert.equal(cleaned, 'Custom OAuth message');
   });
 });

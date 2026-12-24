@@ -15,13 +15,15 @@ import {
   updateProfile,
 } from 'firebase/auth';
 
+const viteEnv = import.meta.env || {};
+
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || '',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || '',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '',
+  apiKey: viteEnv.VITE_FIREBASE_API_KEY || '',
+  authDomain: viteEnv.VITE_FIREBASE_AUTH_DOMAIN || '',
+  projectId: viteEnv.VITE_FIREBASE_PROJECT_ID || '',
+  storageBucket: viteEnv.VITE_FIREBASE_STORAGE_BUCKET || '',
+  messagingSenderId: viteEnv.VITE_FIREBASE_MESSAGING_SENDER_ID || '',
+  appId: viteEnv.VITE_FIREBASE_APP_ID || '',
 };
 
 const REQUIRED_KEYS = [
@@ -36,7 +38,12 @@ export const missingFirebaseKeys = REQUIRED_KEYS.filter(
 ).map(([envName]) => envName);
 
 export const isFirebaseConfigured = missingFirebaseKeys.length === 0;
-export const googleOAuthClientId = import.meta.env.VITE_GOOGLE_OAUTH_CLIENT_ID || '';
+export const googleOAuthClientId = (viteEnv.VITE_GOOGLE_OAUTH_CLIENT_ID || '').trim();
+export const isGoogleOAuthConfigured = Boolean(
+  googleOAuthClientId &&
+    !googleOAuthClientId.includes('your-google-oauth-client-id') &&
+    googleOAuthClientId.includes('.apps.googleusercontent.com'),
+);
 
 let firebaseApp = null;
 let firebaseAuth = null;
@@ -78,8 +85,10 @@ export function mapFirebaseAuthError(error) {
       return 'Your browser blocked the sign-in popup. Allow popups for this site and try again.';
     case 'auth/unauthorized-domain':
       return 'This host domain is not authorized in Firebase Authentication Authorized Domains.';
-    default:
-      return error && error.message ? error.message : 'Authentication failed.';
+    default: {
+      const rawMessage = error && error.message ? String(error.message) : 'Authentication failed.';
+      return rawMessage.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim();
+    }
   }
 }
 
@@ -90,6 +99,7 @@ export async function registerWithEmail({ fullName, email, password }) {
   const credential = await createUserWithEmailAndPassword(firebaseAuth, email, password);
   if (fullName && fullName.trim()) {
     await updateProfile(credential.user, { displayName: fullName.trim() });
+    await credential.user.getIdToken(true);
   }
   return credential.user;
 }
@@ -102,20 +112,50 @@ export async function signInWithEmail({ email, password }) {
   return credential.user;
 }
 
-export async function signInWithGoogle() {
-  if (!firebaseAuth) {
-    throw new Error('Firebase Authentication is not configured.');
-  }
+export async function signInWithGoogle({
+  win = typeof window !== 'undefined' ? window : null,
+  clientId = googleOAuthClientId,
+} = {}) {
+  const trimmedClientId = typeof clientId === 'string' ? clientId.trim() : '';
+  const hasDesktopClientId = Boolean(
+    trimmedClientId &&
+      !trimmedClientId.includes('your-google-oauth-client-id') &&
+      trimmedClientId.includes('.apps.googleusercontent.com'),
+  );
+  const desktopApi = win && win.desktopAPI ? win.desktopAPI : null;
+  const pageProtocol = win?.location?.protocol || '';
 
-  const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
-  if (desktopApi && typeof desktopApi.startGoogleSignIn === 'function') {
-    const { idToken } = await desktopApi.startGoogleSignIn(googleOAuthClientId);
+  // When a Desktop Google OAuth Client ID is explicitly configured in Electron, use system-browser PKCE.
+  if (desktopApi && typeof desktopApi.startGoogleSignIn === 'function' && hasDesktopClientId) {
+    const ipcResult = await desktopApi.startGoogleSignIn(trimmedClientId);
+    if (ipcResult && ipcResult.ok === false) {
+      throw new Error(ipcResult.error || 'Google Sign-In failed.');
+    }
+    const idToken = ipcResult?.idToken;
+    if (!idToken) {
+      throw new Error('Google Sign-In did not return a valid identity token.');
+    }
+
+    if (!firebaseAuth) {
+      throw new Error('Firebase Authentication is not configured.');
+    }
     const credential = GoogleAuthProvider.credential(idToken);
     const result = await signInWithCredential(firebaseAuth, credential);
     return result.user;
   }
 
+  // Packaged Electron over file:// requires a Desktop OAuth Client ID for external PKCE sign-in.
+  if (desktopApi && pageProtocol === 'file:' && !hasDesktopClientId) {
+    throw new Error(
+      'Google Sign-In in the packaged file:// build requires VITE_GOOGLE_OAUTH_CLIENT_ID in apps/desktop/.env. You can sign in or create an account with Email & Password right now.',
+    );
+  }
+
+  if (!firebaseAuth) {
+    throw new Error('Firebase Authentication is not configured.');
+  }
   const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
   const result = await signInWithPopup(firebaseAuth, provider);
   return result.user;
 }
