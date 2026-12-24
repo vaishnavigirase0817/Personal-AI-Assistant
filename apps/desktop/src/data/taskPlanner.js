@@ -1,5 +1,11 @@
 import actionContractsData from '../../../../shared/actionContracts.json' with { type: 'json' };
 import { extractExplicitFileName, generateCodeSpec } from './codeGenerator.js';
+import {
+  buildGoalAwarePlan,
+  buildGoalMetadata,
+  diagnoseCapabilityGap,
+  inferRunnerForCodeSpec,
+} from './goalEngine.js';
 
 const ACTION_CONTRACTS = actionContractsData.actions;
 const FINANCIAL_APPS = actionContractsData.financialApps;
@@ -20,6 +26,7 @@ const KNOWN_SITE_URLS = {
 
 const APP_KEYWORDS = {
   vscode: ['vs code', 'vscode', 'visual studio code'],
+  antigravity: ['antigravity', 'antigravity ide'],
   chrome: ['google chrome', 'chrome'],
   edge: ['microsoft edge', 'edge'],
   notepad: ['notepad'],
@@ -170,11 +177,25 @@ function detectAuthTargetId(text) {
 }
 
 function extractFolderCreationName(text) {
-  const match = text.match(
-    /(?:create|make|new)\s+(?:a\s+)?folder\s+(?:named|called)?\s*["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:in|inside|on|and|then|$))/i,
+  const namedAfterFolder = text.match(
+    /(?:create|make|new)\s+(?:a\s+)?folder\s+(?:named|called)\s*["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:in|inside|on|and|then|$)|$)/i,
   );
-  if (match && match[1]) {
-    return match[1].trim();
+  if (namedAfterFolder && namedAfterFolder[1]) {
+    return namedAfterFolder[1].trim();
+  }
+
+  const namedAfterRoot = text.match(
+    /(?:create|make|new)\s+(?:a\s+)?folder\s+(?:in|inside|on)\s+(?:my\s+)?(?:documents|desktop|downloads)\s+(?:named|called)\s*["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:and|then|$)|$)/i,
+  );
+  if (namedAfterRoot && namedAfterRoot[1]) {
+    return namedAfterRoot[1].trim();
+  }
+
+  const unnamedMatch = text.match(
+    /(?:create|make|new)\s+(?:a\s+)?folder\s+(?!in\b|inside\b|on\b)["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:in|inside|on|and|then|$)|$)/i,
+  );
+  if (unnamedMatch && unnamedMatch[1]) {
+    return unnamedMatch[1].trim();
   }
   return null;
 }
@@ -241,9 +262,13 @@ function detectUnsupportedIntent(text) {
   return null;
 }
 
-export function buildExecutionPlan(rawInput) {
+function buildSingleExecutionPlan(rawInput) {
   const sanitized = sanitizeUserMessageForDisplay(rawInput).trim();
-  const text = stripWakePhrase(sanitized) || sanitized;
+  const strippedWake = stripWakePhrase(sanitized) || sanitized;
+  const text = strippedWake.replace(/[.!?]+$/, '').trim();
+  if (!text) {
+    return null;
+  }
   const lower = text.toLowerCase();
 
   const unsupportedReason = detectUnsupportedIntent(text);
@@ -251,8 +276,24 @@ export function buildExecutionPlan(rawInput) {
     return {
       kind: 'blocked',
       summary: unsupportedReason,
+      goalAnalysis: buildGoalMetadata({
+        originalInstruction: text,
+        goalSummary: unsupportedReason,
+        executionMode: 'unsupported_capability',
+      }),
       steps: [],
     };
+  }
+
+  // Goal-based planner for Antigravity control, UI inspection, popup governance, monitoring, and project diagnostics
+  const goalPlan = buildGoalAwarePlan(text, {
+    createStep,
+    detectWorkspaceRoot,
+    detectAppId,
+    contracts: ACTION_CONTRACTS,
+  });
+  if (goalPlan) {
+    return goalPlan;
   }
 
   // Category D / B: Payment / money transfer requests (never invent missing payment details)
@@ -577,6 +618,7 @@ export function buildExecutionPlan(rawInput) {
 
     if (wantsVscode) {
       const vscodeStepId = `step-${stepIndex}`;
+      stepIndex += 1;
       steps.push(
         createStep({
           stepId: vscodeStepId,
@@ -603,13 +645,50 @@ export function buildExecutionPlan(rawInput) {
       );
     }
 
+    const wantsRunProgram =
+      Boolean(fileRelativePath) &&
+      /\b(?:run|execute|compile\s+and\s+run)\b/i.test(lower);
+    const runnerSpec = wantsRunProgram ? inferRunnerForCodeSpec(codeSpec, text) : null;
+    if (runnerSpec && fileRelativePath) {
+      const lastPrevId = steps[steps.length - 1]?.stepId || verifyStepId || folderStepId;
+      steps.push(
+        createStep({
+          stepId: `step-${stepIndex}`,
+          actionId: 'run_workspace_program',
+          label: `${runnerSpec.label} (${codeSpec.fileName})`,
+          params: {
+            rootId,
+            workspaceRelativePath: targetFolder,
+            runner: runnerSpec.runner,
+            entryFile: fileRelativePath,
+          },
+          dependsOn: [lastPrevId],
+          targetDisplay: `${rootId}/${fileRelativePath} (${runnerSpec.runner})`,
+          summary: `Compile/execute ${codeSpec.fileName} after your explicit confirmation and capture stdout/stderr output.`,
+        }),
+      );
+    }
+
     return {
       kind: 'plan',
       title: codeSpec
-        ? `${wantsVscode ? 'VS Code + ' : ''}${codeSpec.fileName}`
+        ? `${wantsVscode ? 'VS Code + ' : ''}${codeSpec.fileName}${runnerSpec ? ' + Run' : ''}`
         : `Workspace ${targetFolder}`,
-      summary: `Planned ${steps.length} normal dependent step${steps.length === 1 ? '' : 's'} in ${rootId}/${targetFolder}.`,
+      summary: `Planned ${steps.length} normal dependent step${steps.length === 1 ? '' : 's'} in ${rootId}/${targetFolder}${runnerSpec ? ' (program execution requires confirmation)' : ''}.`,
       generatedCodePreview: codeSpec ? { fileName: codeSpec.fileName, content: codeSpec.content } : null,
+      goalAnalysis: buildGoalMetadata({
+        originalInstruction: text,
+        goalSummary: codeSpec
+          ? `Create ${rootId}/${fileRelativePath}, verify contents${wantsVscode ? ', open in VS Code' : ''}${runnerSpec ? ', and run with confirmation' : ''}.`
+          : `Create folder ${rootId}/${targetFolder}.`,
+        requiredCapabilities: [
+          'file_management',
+          ...(codeSpec ? ['code_and_ide'] : []),
+          ...(runnerSpec ? ['program_execution'] : []),
+        ],
+        executionMode: 'multi_step_workflow',
+        targetApp: wantsVscode ? 'Visual Studio Code' : 'Workspace',
+      }),
       steps,
     };
   }
@@ -794,4 +873,78 @@ export function buildExecutionPlan(rawInput) {
   }
 
   return null;
+}
+
+export function buildExecutionPlan(rawInput) {
+  const sanitized = sanitizeUserMessageForDisplay(rawInput).trim();
+  const strippedWake = stripWakePhrase(sanitized) || sanitized;
+  const text = strippedWake.replace(/[.!?]+$/, '').trim();
+  if (!text) {
+    return null;
+  }
+  const lower = text.toLowerCase();
+
+  // Preserve single cohesive multi-step workflows (coding, search, payments, folder+filter)
+  const lowerWithoutAppCode = lower.replace(/\b(?:visual\s+studio\s+code|vs\s*code)\b/g, ' ');
+  const isCohesiveSingleWorkflow =
+    /\b(?:program|code|script|file|class|function|pay|send\s+money|transfer|search|list|show|filter|files?|pdfs?|write|generate|antigravity|popup|pop-up|dialog|continue|finished|complete|running|crashes?|crashing|build\s+errors?|inspect\s+.*project|run\s+it)\b/i.test(
+      lowerWithoutAppCode,
+    );
+
+  if (!isCohesiveSingleWorkflow && /\s+(?:and\s+then|then|and)\s+/i.test(text)) {
+    const clauses = text
+      .split(/\s+(?:and\s+then|then|and)\s+/i)
+      .map((part) => part.trim())
+      .filter(Boolean);
+
+    if (clauses.length >= 2) {
+      const subPlans = [];
+      for (const clause of clauses) {
+        const subPlan = buildSingleExecutionPlan(clause);
+        if (!subPlan) {
+          return buildSingleExecutionPlan(text);
+        }
+        if (subPlan.kind === 'blocked' || subPlan.kind === 'clarification') {
+          return subPlan;
+        }
+        if (subPlan.kind === 'plan' && Array.isArray(subPlan.steps) && subPlan.steps.length > 0) {
+          subPlans.push(subPlan);
+        }
+      }
+
+      if (subPlans.length >= 2) {
+        const combinedSteps = [];
+        let previousStepId = null;
+        for (const subPlan of subPlans) {
+          const idMap = new Map();
+          for (const step of subPlan.steps) {
+            const nextStepId = `step-${combinedSteps.length + 1}`;
+            idMap.set(step.stepId, nextStepId);
+            const mappedDeps = (step.dependsOn || [])
+              .map((dep) => idMap.get(dep))
+              .filter(Boolean);
+            if (mappedDeps.length === 0 && previousStepId) {
+              mappedDeps.push(previousStepId);
+            }
+            combinedSteps.push({
+              ...step,
+              stepId: nextStepId,
+              requestId: `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${nextStepId}`,
+              dependsOn: mappedDeps,
+            });
+            previousStepId = nextStepId;
+          }
+        }
+
+        return {
+          kind: 'plan',
+          title: subPlans.map((p) => p.title).join(' + '),
+          summary: `Planned ${combinedSteps.length} sequential steps across ${subPlans.length} instructions.`,
+          steps: combinedSteps,
+        };
+      }
+    }
+  }
+
+  return buildSingleExecutionPlan(text) || diagnoseCapabilityGap(text);
 }

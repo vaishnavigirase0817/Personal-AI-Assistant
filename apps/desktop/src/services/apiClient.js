@@ -36,6 +36,7 @@ async function defaultGetIdToken(forceRefresh = false) {
 export function createApiClient({
   fetchFn = typeof fetch === 'function' ? fetch : null,
   getIdTokenFn = defaultGetIdToken,
+  win = typeof window !== 'undefined' ? window : null,
 } = {}) {
   let sessionExpiredHandler = null;
 
@@ -43,22 +44,64 @@ export function createApiClient({
     sessionExpiredHandler = typeof handler === 'function' ? handler : null;
   }
 
-  async function request(method, pathSuffix, body = undefined, retryAuth = true) {
+  function hasElectronBackendProxy() {
+    return Boolean(win?.desktopAPI && typeof win.desktopAPI.backendRequest === 'function');
+  }
+
+  function isPackagedFileRuntime() {
+    return Boolean(win?.location?.protocol === 'file:');
+  }
+
+  async function executeTransport(method, pathSuffix, { token = '', body = undefined } = {}) {
+    if (isPackagedFileRuntime() && hasElectronBackendProxy()) {
+      const ipcRes = await win.desktopAPI.backendRequest({ method, pathSuffix, token, body });
+      if (ipcRes?.networkError) {
+        throw new TypeError(ipcRes.message || 'Failed to fetch');
+      }
+      return {
+        ok: Boolean(ipcRes?.ok),
+        status: Number(ipcRes?.status || 503),
+        json: ipcRes?.json || null,
+      };
+    }
+
     if (typeof fetchFn !== 'function') {
       throw new ApiClientError(503, 'FETCH_UNAVAILABLE', 'HTTP client is unavailable.');
     }
 
-    const token = await getIdTokenFn(false);
-    const response = await fetchFn(`${API_BASE_URL}${pathSuffix}`, {
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    try {
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const response = await fetchFn(`${API_BASE_URL}${pathSuffix}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const json = await parseJsonSafely(response);
+      return { ok: response.ok, status: response.status, json };
+    } catch (fetchErr) {
+      // Fallback through Electron main IPC proxy if browser CORS / Origin restriction blocks loopback
+      if (hasElectronBackendProxy()) {
+        const ipcRes = await win.desktopAPI.backendRequest({ method, pathSuffix, token, body });
+        if (!ipcRes?.networkError) {
+          return {
+            ok: Boolean(ipcRes?.ok),
+            status: Number(ipcRes?.status || 503),
+            json: ipcRes?.json || null,
+          };
+        }
+      }
+      throw fetchErr;
+    }
+  }
 
-    if (response.status === 401 && retryAuth) {
+  async function request(method, pathSuffix, body = undefined, retryAuth = true) {
+    const token = await getIdTokenFn(false);
+    const first = await executeTransport(method, pathSuffix, { token, body });
+
+    if (first.status === 401 && retryAuth) {
       let freshToken;
       try {
         freshToken = await getIdTokenFn(true);
@@ -69,45 +112,44 @@ export function createApiClient({
         throw new ApiClientError(401, 'TOKEN_EXPIRED', 'Session expired. Please sign in again.');
       }
 
-      const retryResponse = await fetchFn(`${API_BASE_URL}${pathSuffix}`, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${freshToken}`,
-        },
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-      });
-      const retryJson = await parseJsonSafely(retryResponse);
-      if (retryResponse.ok) {
-        return retryJson || {};
+      const retry = await executeTransport(method, pathSuffix, { token: freshToken, body });
+      if (retry.ok) {
+        return retry.json || {};
       }
-      if (retryResponse.status === 401 && sessionExpiredHandler) {
+      if (retry.status === 401 && sessionExpiredHandler) {
         sessionExpiredHandler();
       }
       throw new ApiClientError(
-        retryResponse.status,
-        retryJson?.error?.code || 'API_ERROR',
-        retryJson?.error?.message || `Request failed with HTTP ${retryResponse.status}.`,
+        retry.status,
+        retry.json?.error?.code || 'API_ERROR',
+        retry.json?.error?.message || `Request failed with HTTP ${retry.status}.`,
       );
     }
 
-    const json = await parseJsonSafely(response);
-    if (!response.ok) {
-      if (response.status === 401 && sessionExpiredHandler) {
+    if (!first.ok) {
+      if (first.status === 401 && sessionExpiredHandler) {
         sessionExpiredHandler();
       }
       throw new ApiClientError(
-        response.status,
-        json?.error?.code || 'API_ERROR',
-        json?.error?.message || `Request failed with HTTP ${response.status}.`,
+        first.status,
+        first.json?.error?.code || 'API_ERROR',
+        first.json?.error?.message || `Request failed with HTTP ${first.status}.`,
       );
     }
 
-    return json || {};
+    return first.json || {};
   }
 
   return {
     setSessionExpiredHandler,
+    async checkHealth() {
+      try {
+        const res = await executeTransport('GET', '/health');
+        return { ok: Boolean(res.ok && res.json?.ok), offline: false, ...(res.json || {}) };
+      } catch (err) {
+        return { ok: false, offline: true, message: err?.message || 'Backend unreachable' };
+      }
+    },
     verifySession: () => request('POST', '/auth/verify'),
     getProfile: () => request('GET', '/users/profile'),
     updateProfile: (updates) => request('PATCH', '/users/profile', updates),
@@ -123,6 +165,13 @@ export function createApiClient({
       request('DELETE', `/conversations/${encodeURIComponent(conversationId)}/messages`),
     deleteConversation: (conversationId) =>
       request('DELETE', `/conversations/${encodeURIComponent(conversationId)}`),
+    listTasks: () => request('GET', '/tasks'),
+    upsertTask: (taskPayload) => request('POST', '/tasks', taskPayload),
+    updateTask: (taskId, updates) =>
+      request('PATCH', `/tasks/${encodeURIComponent(taskId)}`, updates),
+    deleteTask: (taskId) => request('DELETE', `/tasks/${encodeURIComponent(taskId)}`),
+    getPlannerStatus: () => request('GET', '/planner/status'),
+    planWithAI: (instruction) => request('POST', '/planner/plan', { instruction }),
     registerDevice: (payload) => request('POST', '/devices', payload),
     listDevices: () => request('GET', '/devices'),
     updateDevice: (deviceId, updates) =>

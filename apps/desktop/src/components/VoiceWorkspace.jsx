@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   cancelSpokenAudio,
+  deriveVoiceDisplayState,
   inspectVoiceCapabilities,
   parseSpokenTranscript,
   speakShortStatus,
@@ -19,6 +20,7 @@ const VOICE_EXAMPLE_COMMANDS = [
 export function VoiceWorkspace({
   assistantName,
   status,
+  executionStage = 'idle',
   wakeWordEnabled,
   preferredLocale,
   reducedMotion,
@@ -30,16 +32,26 @@ export function VoiceWorkspace({
   onCancelExecution,
   onApproveStep,
   onDenyStep,
+  onPauseTask,
+  onResumeTask,
+  onCancelTask,
   onSwitchToChat,
   onBackToModeSelect,
   onOpenSettings,
   onLogout,
 }) {
-  const [voicePhase, setVoicePhase] = useState('idle'); // 'idle' | 'listening' | 'error'
+  const [voicePhase, setVoicePhase] = useState('idle'); // 'idle' | 'listening' | 'processing' | 'error'
   const [isMuted, setIsMuted] = useState(false);
   const [transcriptPreview, setTranscriptPreview] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
+  const [voiceErrorCode, setVoiceErrorCode] = useState('');
   const captureRef = useRef(null);
+  const startingCaptureRef = useRef(false);
+  const lastSpokenMsgKeyRef = useRef(
+    activeExecutionMessage
+      ? `${activeExecutionMessage.id || ''}:${activeExecutionMessage.content || ''}`
+      : '',
+  );
   const capabilities = inspectVoiceCapabilities();
 
   const stopActiveCapture = useCallback(() => {
@@ -64,30 +76,48 @@ export function VoiceWorkspace({
     if (!activeExecutionMessage || status !== 'Idle') {
       return;
     }
+    const msgKey = `${activeExecutionMessage.id || ''}:${activeExecutionMessage.content || ''}`;
+    if (msgKey === lastSpokenMsgKeyRef.current) {
+      return;
+    }
     if (activeExecutionMessage.content && !isMuted) {
+      lastSpokenMsgKeyRef.current = msgKey;
       speakShortStatus(activeExecutionMessage.content.slice(0, 180), { muted: isMuted });
     }
   }, [activeExecutionMessage, status, isMuted]);
 
   async function handleToggleMicrophone() {
-    if (voicePhase === 'listening') {
+    if (voicePhase === 'listening' || voicePhase === 'processing') {
+      startingCaptureRef.current = false;
       stopActiveCapture();
       return;
     }
+    if (startingCaptureRef.current || status === 'Thinking' || status === 'Responding') {
+      return;
+    }
 
+    startingCaptureRef.current = true;
     setVoiceNotice('');
+    setVoiceErrorCode('');
     setTranscriptPreview('');
 
     try {
       setVoicePhase('listening');
       captureRef.current = await startLiveVoiceCapture({
         locale: preferredLocale || 'en-US',
+        onPhase: (nextPhase) => {
+          if (nextPhase === 'listening' || nextPhase === 'processing') {
+            setVoicePhase(nextPhase);
+          }
+        },
         onInterim: (interim) => {
           setTranscriptPreview(interim);
         },
         onFinal: (finalTranscript) => {
+          startingCaptureRef.current = false;
           captureRef.current = null;
           setVoicePhase('idle');
+          setVoiceErrorCode('');
           setTranscriptPreview(finalTranscript);
 
           const parsed = parseSpokenTranscript(finalTranscript, {
@@ -99,20 +129,34 @@ export function VoiceWorkspace({
           }
           onExecuteInstruction(parsed.commandText);
         },
-        onError: (friendlyError) => {
+        onError: (friendlyError, errorCode = '') => {
+          startingCaptureRef.current = false;
           captureRef.current = null;
           setVoicePhase('error');
+          setVoiceErrorCode(errorCode);
           setVoiceNotice(friendlyError);
         },
         onEnd: () => {
+          startingCaptureRef.current = false;
           captureRef.current = null;
-          setVoicePhase((prev) => (prev === 'listening' ? 'idle' : prev));
+          setVoicePhase((prev) =>
+            prev === 'listening' || prev === 'processing' ? 'idle' : prev,
+          );
         },
       });
     } catch (error) {
+      startingCaptureRef.current = false;
       captureRef.current = null;
       setVoicePhase('error');
+      setVoiceErrorCode('');
       setVoiceNotice(error?.message || 'Unable to start microphone capture.');
+    }
+  }
+
+  async function handleOpenSpeechSettings() {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (desktopApi && typeof desktopApi.openSpeechPrivacySettings === 'function') {
+      await desktopApi.openSpeechPrivacySettings();
     }
   }
 
@@ -132,23 +176,17 @@ export function VoiceWorkspace({
     });
   }
 
-  const effectiveCoreStatus =
-    voicePhase === 'listening'
-      ? 'Listening'
-      : status === 'Thinking' || status === 'Responding'
-        ? status
-        : 'Idle';
-
-  const statusHeadline =
-    voicePhase === 'listening'
-      ? 'Listening for voice command...'
-      : status === 'Thinking'
-        ? 'Understanding & planning actions...'
-        : status === 'Responding'
-          ? 'Executing & verifying task...'
-          : activeExecutionMessage
-            ? 'Task status updated'
-            : `Tap the orb to speak to ${assistantName}`;
+  const voiceDisplay = deriveVoiceDisplayState({
+    assistantName,
+    voicePhase,
+    voiceErrorCode,
+    hasSpeechRecognition: capabilities.hasSpeechRecognition,
+    status,
+    executionStage,
+    activeExecutionMessage,
+  });
+  const effectiveCoreStatus = voiceDisplay.coreStatus;
+  const statusHeadline = voiceDisplay.headline;
 
   return (
     <div className="voice-shell">
@@ -175,9 +213,13 @@ export function VoiceWorkspace({
             <span>
               {voicePhase === 'listening'
                 ? 'Microphone Live'
-                : wakeWordEnabled
-                  ? 'Wake phrase "ASTRIX" required'
-                  : 'Mic Standby'}
+                : voicePhase === 'processing'
+                  ? 'Processing Speech'
+                  : voiceDisplay.label !== 'Idle'
+                    ? voiceDisplay.label
+                    : wakeWordEnabled
+                      ? 'Wake phrase "ASTRIX" required'
+                      : 'Mic Standby'}
             </span>
           </div>
 
@@ -238,9 +280,27 @@ export function VoiceWorkspace({
           {voiceNotice && (
             <div className="voice-notice" role="status">
               <p>{voiceNotice}</p>
-              <button type="button" className="text-link" onClick={onSwitchToChat}>
-                Switch to typed Command mode ({shortcuts.inAppChordChat})
-              </button>
+              <div className="voice-notice__actions">
+                {voiceErrorCode === 'speech-privacy-required' && hasDesktopBridge && (
+                  <button
+                    type="button"
+                    className="voice-notice__action-btn"
+                    onClick={handleOpenSpeechSettings}
+                  >
+                    Open Windows Speech Settings
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="voice-notice__action-btn"
+                  onClick={handleToggleMicrophone}
+                >
+                  Retry Voice
+                </button>
+                <button type="button" className="text-link" onClick={onSwitchToChat}>
+                  Switch to typed Command mode ({shortcuts.inAppChordChat})
+                </button>
+              </div>
             </div>
           )}
 
@@ -258,11 +318,17 @@ export function VoiceWorkspace({
           <button
             type="button"
             className={`voice-ctrl-btn voice-ctrl-btn--primary ${
-              voicePhase === 'listening' ? 'voice-ctrl-btn--active' : ''
+              voicePhase === 'listening' || voicePhase === 'processing'
+                ? 'voice-ctrl-btn--active'
+                : ''
             }`}
             onClick={handleToggleMicrophone}
           >
-            {voicePhase === 'listening' ? 'Stop Listening' : 'Start Listening'}
+            {voicePhase === 'listening'
+              ? 'Stop Listening'
+              : voicePhase === 'processing'
+                ? 'Processing Speech...'
+                : 'Start Listening'}
           </button>
 
           <button
@@ -277,7 +343,7 @@ export function VoiceWorkspace({
             type="button"
             className="voice-ctrl-btn voice-ctrl-btn--danger"
             onClick={handleStopOrCancel}
-            disabled={voicePhase !== 'listening' && status === 'Idle'}
+            disabled={voicePhase !== 'listening' && voicePhase !== 'processing' && status === 'Idle'}
           >
             Cancel Task
           </button>
@@ -299,6 +365,9 @@ export function VoiceWorkspace({
                 plan={activeExecutionMessage.plan}
                 onApproveStep={onApproveStep}
                 onDenyStep={onDenyStep}
+                onPauseTask={onPauseTask}
+                onResumeTask={onResumeTask}
+                onCancelTask={onCancelTask}
               />
             )}
           </section>

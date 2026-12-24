@@ -8,7 +8,9 @@ const { createAuthRoutes } = require('./routes/authRoutes');
 const { createConversationRoutes } = require('./routes/conversationRoutes');
 const { createDeviceRoutes } = require('./routes/deviceRoutes');
 const { createHealthRoutes } = require('./routes/healthRoutes');
+const { createPlannerRoutes } = require('./routes/plannerRoutes');
 const { createReleaseRoutes } = require('./routes/releaseRoutes');
+const { createTaskRoutes } = require('./routes/taskRoutes');
 const { createUserRoutes } = require('./routes/userRoutes');
 const { createFirestoreService } = require('./services/firestoreService');
 
@@ -60,6 +62,8 @@ function createApp({ config, firebaseState }) {
   app.use('/api/auth', createAuthRoutes({ requireAuth, sensitiveLimiter, firestoreService }));
   app.use('/api/users', createUserRoutes({ requireAuth, firestoreService }));
   app.use('/api/conversations', createConversationRoutes({ requireAuth, firestoreService }));
+  app.use('/api/tasks', createTaskRoutes({ requireAuth, firestoreService }));
+  app.use('/api/planner', createPlannerRoutes({ requireAuth, config }));
   app.use(
     '/api/devices',
     createDeviceRoutes({ requireAuth, sensitiveLimiter, firestoreService }),

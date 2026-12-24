@@ -1,21 +1,105 @@
-export function getSpeechRecognitionConstructor() {
-  if (typeof window === 'undefined') {
-    return null;
+export function deriveVoiceDisplayState({
+  assistantName = 'ASTRIX',
+  voicePhase = 'idle',
+  voiceErrorCode = '',
+  hasSpeechRecognition = true,
+  status = 'Idle',
+  executionStage = 'idle',
+  activeExecutionMessage = null,
+} = {}) {
+  if (voicePhase === 'listening') {
+    return { coreStatus: 'Listening', label: 'Listening', headline: 'Listening for your voice command...' };
   }
-  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  if (voicePhase === 'processing') {
+    return { coreStatus: 'Thinking', label: 'Processing speech', headline: 'Processing speech...' };
+  }
+  if (voicePhase === 'error') {
+    if (voiceErrorCode === 'not-allowed' || voiceErrorCode === 'service-not-allowed') {
+      return { coreStatus: 'Idle', label: 'Microphone permission denied', headline: 'Microphone permission denied' };
+    }
+    if (
+      voiceErrorCode === 'speech-privacy-required' ||
+      voiceErrorCode === 'network' ||
+      voiceErrorCode === 'unsupported_platform' ||
+      voiceErrorCode === 'missing_script'
+    ) {
+      return { coreStatus: 'Idle', label: 'Speech recognition unavailable', headline: 'Speech recognition unavailable' };
+    }
+    return { coreStatus: 'Idle', label: 'Failed', headline: 'Voice capture failed — retry or use Command mode' };
+  }
+  if (!hasSpeechRecognition) {
+    return { coreStatus: 'Idle', label: 'Speech recognition unavailable', headline: 'Speech recognition unavailable' };
+  }
+  if (status === 'Thinking') {
+    if (executionStage === 'planning') {
+      return { coreStatus: 'Thinking', label: 'Planning action', headline: 'Planning action...' };
+    }
+    return { coreStatus: 'Thinking', label: 'Understanding command', headline: 'Understanding command...' };
+  }
+  if (status === 'Responding' || executionStage === 'executing') {
+    return { coreStatus: 'Responding', label: 'Executing', headline: 'Executing and verifying actions...' };
+  }
+
+  const planSteps = activeExecutionMessage?.plan?.steps || [];
+  if (
+    executionStage === 'awaiting_approval' ||
+    planSteps.some((step) => step.status === 'awaiting_approval')
+  ) {
+    return { coreStatus: 'Idle', label: 'Waiting for approval', headline: 'Waiting for your explicit approval' };
+  }
+  if (
+    executionStage === 'failed' ||
+    planSteps.some(
+      (step) =>
+        step.status === 'error' ||
+        step.status === 'rejected' ||
+        step.status === 'denied' ||
+        step.status === 'blocked',
+    )
+  ) {
+    return { coreStatus: 'Idle', label: 'Failed', headline: 'Task failed or blocked' };
+  }
+  if (
+    executionStage === 'completed' ||
+    (planSteps.length > 0 && planSteps.every((step) => step.status === 'executed'))
+  ) {
+    return { coreStatus: 'Idle', label: 'Successfully completed', headline: 'Successfully completed' };
+  }
+
+  return {
+    coreStatus: 'Idle',
+    label: 'Idle',
+    headline: `Tap the orb to speak to ${assistantName}`,
+  };
 }
 
-export function inspectVoiceCapabilities() {
+export function getSpeechRecognitionConstructor(win = typeof window !== 'undefined' ? window : null) {
+  if (!win) {
+    return null;
+  }
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
+
+export function inspectVoiceCapabilities(
+  win = typeof window !== 'undefined' ? window : null,
+  nav = typeof navigator !== 'undefined' ? navigator : null,
+) {
   const hasMediaDevices = Boolean(
-    typeof navigator !== 'undefined' &&
-      navigator.mediaDevices &&
-      typeof navigator.mediaDevices.getUserMedia === 'function',
+    nav &&
+      nav.mediaDevices &&
+      typeof nav.mediaDevices.getUserMedia === 'function',
   );
-  const SpeechCtor = getSpeechRecognitionConstructor();
+  const hasNativeDesktopVoice = Boolean(
+    win &&
+      win.desktopAPI &&
+      typeof win.desktopAPI.startNativeVoiceCapture === 'function',
+  );
+  const SpeechCtor = getSpeechRecognitionConstructor(win);
   return {
     hasMediaDevices,
-    hasSpeechRecognition: Boolean(SpeechCtor),
-    hasSpeechSynthesis: Boolean(typeof window !== 'undefined' && window.speechSynthesis),
+    hasNativeDesktopVoice,
+    hasSpeechRecognition: Boolean(SpeechCtor || hasNativeDesktopVoice),
+    hasSpeechSynthesis: Boolean(win && win.speechSynthesis),
   };
 }
 
@@ -57,15 +141,17 @@ export function parseSpokenTranscript(rawTranscript, { wakeWordRequired = false 
 
 export function mapSpeechError(errorCode) {
   switch (errorCode) {
+    case 'speech-privacy-required':
+      return 'Windows Online Speech Recognition is turned off. Open Windows Speech Settings, enable "Online speech recognition", then tap Start Listening again.';
     case 'not-allowed':
     case 'service-not-allowed':
       return 'Microphone permission was denied. Allow microphone access in your system or browser settings to use Voice mode.';
     case 'audio-capture':
       return 'No working microphone input device was found.';
     case 'no-speech':
-      return 'No speech was detected. Try speaking clearly closer to your microphone.';
+      return 'No clear speech was detected. Tap Start Listening and speak clearly into your microphone.';
     case 'network':
-      return 'Speech-to-text service is unavailable in this Chromium runtime (network or proprietary Speech API endpoint blocked). Open in Chrome or switch to Command mode (Tab + C).';
+      return 'Speech-to-text service is unavailable in this runtime. Check internet access or switch to typed Command mode (Tab + C).';
     case 'aborted':
       return '';
     default:
@@ -101,26 +187,91 @@ export function cancelSpokenAudio() {
 export async function startLiveVoiceCapture({
   locale = 'en-US',
   onInterim,
+  onPhase,
   onFinal,
   onError,
   onEnd,
+  win = typeof window !== 'undefined' ? window : null,
+  nav = typeof navigator !== 'undefined' ? navigator : null,
 }) {
-  const { hasMediaDevices, hasSpeechRecognition } = inspectVoiceCapabilities();
-  if (!hasMediaDevices) {
+  const { hasMediaDevices, hasNativeDesktopVoice, hasSpeechRecognition } = inspectVoiceCapabilities(win, nav);
+
+  if (hasNativeDesktopVoice) {
+    let cancelled = false;
+    let finalDelivered = false;
+    const unsubscribePhase =
+      typeof win.desktopAPI.onNativeVoicePhase === 'function'
+        ? win.desktopAPI.onNativeVoicePhase((payload) => {
+            if (!cancelled && payload?.phase) {
+              onPhase?.(payload.phase);
+            }
+          })
+        : () => {};
+
+    onPhase?.('listening');
+
+    win.desktopAPI
+      .startNativeVoiceCapture({ locale })
+      .then((res) => {
+        unsubscribePhase();
+        if (cancelled || res?.status === 'aborted' || res?.errorCode === 'aborted') {
+          onEnd?.({ completedWithFinal: false });
+          return;
+        }
+        const transcript = typeof res?.transcript === 'string' ? res.transcript.trim() : '';
+        if (res?.ok && transcript) {
+          if (!finalDelivered) {
+            finalDelivered = true;
+            onPhase?.('processing');
+            onFinal?.(transcript);
+          }
+          onEnd?.({ completedWithFinal: true });
+          return;
+        }
+        const errorCode = res?.errorCode || 'no-speech';
+        const friendly = res?.message || mapSpeechError(errorCode);
+        if (friendly) {
+          onError?.(friendly, errorCode);
+        }
+        onEnd?.({ completedWithFinal: false });
+      })
+      .catch((err) => {
+        unsubscribePhase();
+        if (!cancelled) {
+          onError?.(err?.message || 'Unable to run Windows speech recognition.', 'native_ipc_error');
+        }
+        onEnd?.({ completedWithFinal: false });
+      });
+
+    return {
+      stop() {
+        cancelled = true;
+        unsubscribePhase();
+        win.desktopAPI.cancelNativeVoiceCapture?.().catch(() => {});
+      },
+      abort() {
+        cancelled = true;
+        unsubscribePhase();
+        win.desktopAPI.cancelNativeVoiceCapture?.().catch(() => {});
+      },
+    };
+  }
+
+  if (!hasMediaDevices || !nav?.mediaDevices?.getUserMedia) {
     throw new Error('Microphone capture API (navigator.mediaDevices) is unavailable.');
   }
 
-  // Request explicit OS/browser microphone consent before opening speech recognition
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  // Browser Web Speech path: request explicit OS/browser microphone consent before opening speech recognition
+  const stream = await nav.mediaDevices.getUserMedia({ audio: true });
   stream.getTracks().forEach((track) => track.stop());
 
   if (!hasSpeechRecognition) {
     throw new Error(
-      'Web Speech Recognition is unavailable in this Electron/Chromium runtime. Use typed Command mode (Tab + C) or Chrome preview.',
+      'Web Speech Recognition is unavailable in this runtime. Use typed Command mode (Tab + C) or Chrome preview.',
     );
   }
 
-  const SpeechCtor = getSpeechRecognitionConstructor();
+  const SpeechCtor = getSpeechRecognitionConstructor(win);
   const recognition = new SpeechCtor();
   recognition.lang = locale;
   recognition.interimResults = true;
@@ -128,6 +279,14 @@ export async function startLiveVoiceCapture({
   recognition.continuous = false;
 
   let finished = false;
+  let errorNotified = false;
+  onPhase?.('listening');
+
+  recognition.onspeechend = () => {
+    if (!finished) {
+      onPhase?.('processing');
+    }
+  };
 
   recognition.onresult = (event) => {
     let interim = '';
@@ -143,13 +302,16 @@ export async function startLiveVoiceCapture({
     if (interim && onInterim) {
       onInterim(interim.trim());
     }
-    if (finalText && onFinal) {
+    const cleanFinal = finalText.trim();
+    if (cleanFinal && !finished && onFinal) {
       finished = true;
-      onFinal(finalText.trim());
+      onPhase?.('processing');
+      onFinal(cleanFinal);
     }
   };
 
   recognition.onerror = (event) => {
+    errorNotified = true;
     const friendly = mapSpeechError(event?.error);
     if (friendly && onError) {
       onError(friendly, event?.error);
@@ -157,6 +319,9 @@ export async function startLiveVoiceCapture({
   };
 
   recognition.onend = () => {
+    if (!finished && !errorNotified && onError) {
+      onError(mapSpeechError('no-speech'), 'no-speech');
+    }
     if (onEnd) {
       onEnd({ completedWithFinal: finished });
     }

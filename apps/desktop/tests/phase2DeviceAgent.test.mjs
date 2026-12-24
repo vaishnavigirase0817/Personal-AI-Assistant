@@ -13,8 +13,8 @@ const contractsJson = require('../../../shared/actionContracts.json');
 const { executeDeviceAction, resolveAppExecutable } = require('../electron/deviceAgent.cjs');
 
 describe('Phase 2 Shared Action Contracts & Validation', () => {
-  it('validates all 13 registered contracts and rejects unknown actions or unexpected fields', () => {
-    assert.equal(Object.keys(contractsJson.actions).length, 14);
+  it('validates all registered contracts and rejects unknown actions or unexpected fields', () => {
+    assert.equal(Object.keys(contractsJson.actions).length, 23);
 
     const unknownAction = sharedActions.validateActionRequest({
       requestId: 'req-1',

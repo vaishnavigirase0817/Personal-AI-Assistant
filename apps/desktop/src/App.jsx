@@ -16,9 +16,14 @@ import {
   buildExecutionPlan,
   sanitizeUserMessageForDisplay,
 } from './data/taskPlanner.js';
+import {
+  TASK_LIFECYCLE_STATES,
+  runOrchestratedPlan,
+  summarizeOrchestratedPlan,
+} from './services/taskOrchestrator.js';
 import { createApiClient } from './services/apiClient.js';
 import { executeActionSafely, inspectDesktopBridge } from './services/desktopBridge.js';
-import { signOutUser, subscribeToAuthState } from './services/firebase.js';
+import { getAuthClient, signOutUser, subscribeToAuthState } from './services/firebase.js';
 import { createTabChordTracker } from './utils/shortcuts.js';
 import './App.css';
 
@@ -76,47 +81,7 @@ function formatIsoTime(isoString) {
 }
 
 function summarizePlanOutcome(plan) {
-  const executed = plan.steps.filter((s) => s.status === 'executed');
-  const failed = plan.steps.find(
-    (s) => s.status === 'error' || s.status === 'rejected' || s.status === 'denied',
-  );
-  const awaiting = plan.steps.find((s) => s.status === 'awaiting_approval');
-
-  if (awaiting) {
-    return `Paused at step "${awaiting.label}" for your explicit approval.`;
-  }
-
-  if (failed) {
-    return `Task incomplete (${executed.length}/${plan.steps.length} steps succeeded). Stopped because "${failed.label}" returned: ${
-      failed.result?.message || failed.status
-    }`;
-  }
-
-  if (executed.length === plan.steps.length && plan.steps.length > 0) {
-    const details = executed
-      .map((step) => step.result?.message)
-      .filter(Boolean)
-      .join(' ');
-    return `Completed all ${plan.steps.length} step${plan.steps.length === 1 ? '' : 's'}. ${details}`.trim();
-  }
-
-  return plan.summary;
-}
-
-function shouldRequireStepApproval(step, permissions) {
-  if (step.requiresConfirmation) {
-    return true;
-  }
-  if (step.permissionCategory !== 'normal') {
-    return true;
-  }
-  if (step.settingsGroup === 'safeActions' && !permissions.allowSafeActions) {
-    return true;
-  }
-  if (step.settingsGroup === 'workspaceFiles' && !permissions.allowWorkspaceFiles) {
-    return true;
-  }
-  return false;
+  return summarizeOrchestratedPlan(plan, plan?.lifecycleState || TASK_LIFECYCLE_STATES.RUNNING);
 }
 
 function App() {
@@ -130,6 +95,7 @@ function App() {
   const [activeConversationId, setActiveConversationId] = useState(null);
   const [inputValue, setInputValue] = useState('');
   const [status, setStatus] = useState('Idle');
+  const [executionStage, setExecutionStage] = useState('idle');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [assistantName, setAssistantName] = useState('ASTRIX');
@@ -141,6 +107,7 @@ function App() {
   const [shortcuts, setShortcuts] = useState(DEFAULT_SHORTCUTS);
 
   const timersRef = useRef([]);
+  const taskControlsRef = useRef(new Map());
   const activeUidRef = useRef(null);
   const assistantNameDebounceRef = useRef(null);
   const assistantNameSeqRef = useRef(0);
@@ -192,6 +159,10 @@ function App() {
 
   const clearUserScopedState = useCallback(() => {
     clearPendingTimers();
+    taskControlsRef.current.forEach((ctrl) => {
+      ctrl.cancelled = true;
+    });
+    taskControlsRef.current.clear();
     activeUidRef.current = null;
     setUserProfile(null);
     setDevices([]);
@@ -380,6 +351,11 @@ function App() {
         if (activeUidRef.current !== firebaseUser.uid) {
           return;
         }
+        // Check if backend server itself is actually reachable before declaring it offline
+        const healthCheck = await apiClient.checkHealth();
+        if (activeUidRef.current !== firebaseUser.uid) {
+          return;
+        }
         // Fallback to local user-isolated session when backend is offline
         setUserProfile({
           uid: firebaseUser.uid,
@@ -405,7 +381,9 @@ function App() {
             ? 'Backend server is running and Firebase Auth succeeded, but Cloud Firestore (default) database is not created yet in Firebase Console. Create Firestore Database to enable cloud sync; local Electron actions remain available.'
             : isServerMissingFirebase
               ? 'Backend server is running, but Firebase Admin credentials are not configured in backend/.env yet (HTTP 503). Cloud sync is paused; Electron local device actions still run after sign-in.'
-              : `Backend server is offline (${error.message}). Start backend/npm run dev for cloud sync; Electron local execution stays available.`,
+              : healthCheck?.offline
+                ? `Backend server is offline (${error.message}). Local device execution remains active.`
+                : `Backend sync notice (${error.message}). Local device execution remains active.`,
         );
         const fallbackMode = readLocalPreferredMode(firebaseUser.uid);
         setPreferredMode(fallbackMode);
@@ -436,6 +414,24 @@ function App() {
       clearPendingTimers();
     };
   }, [clearPendingTimers, clearUserScopedState, hydrateAuthenticatedUser, syncElectronSession]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated' || !backendNotice) {
+      return undefined;
+    }
+
+    const recoverId = setInterval(async () => {
+      const health = await apiClient.checkHealth();
+      if (health.ok) {
+        const currentUser = getAuthClient()?.currentUser;
+        if (currentUser && activeUidRef.current === currentUser.uid) {
+          await hydrateAuthenticatedUser(currentUser);
+        }
+      }
+    }, 4000);
+
+    return () => clearInterval(recoverId);
+  }, [apiClient, authStatus, backendNotice, hydrateAuthenticatedUser]);
 
   const activeConversation =
     conversations.find((item) => item.id === activeConversationId) || conversations[0] || null;
@@ -518,128 +514,181 @@ function App() {
     }
   }
 
+  async function persistTaskRecord(taskPayload) {
+    if (!activeUidRef.current || !taskPayload?.taskId) {
+      return;
+    }
+    try {
+      await apiClient.upsertTask(taskPayload);
+    } catch {
+      // Offline local task execution remains uninterrupted
+    }
+  }
+
+  function findMessageAndPlan(messageId) {
+    for (const conv of conversations) {
+      const msg = (conv.messages || []).find((m) => m.id === messageId);
+      if (msg?.plan) {
+        return { conversation: conv, message: msg };
+      }
+    }
+    return null;
+  }
+
+  function handlePauseTask(messageId) {
+    const ctrl = taskControlsRef.current.get(messageId);
+    if (ctrl) {
+      ctrl.paused = true;
+    }
+    const found = findMessageAndPlan(messageId);
+    if (!found) return;
+    const pausedPlan = {
+      ...found.message.plan,
+      lifecycleState: TASK_LIFECYCLE_STATES.PAUSED,
+    };
+    updatePlanInConversation(found.conversation.id, messageId, () => pausedPlan);
+    setStatus('Idle');
+    setExecutionStage('idle');
+  }
+
+  function handleResumeTask(messageId) {
+    const found = findMessageAndPlan(messageId);
+    if (!found) return;
+    const ctrl = taskControlsRef.current.get(messageId) || { paused: false, cancelled: false };
+    ctrl.paused = false;
+    ctrl.cancelled = false;
+    taskControlsRef.current.set(messageId, ctrl);
+    runPlanSteps(found.conversation, messageId, found.message.plan);
+  }
+
+  function handleCancelTask(messageId) {
+    const ctrl = taskControlsRef.current.get(messageId);
+    if (ctrl) {
+      ctrl.cancelled = true;
+      ctrl.paused = false;
+    }
+    const found = findMessageAndPlan(messageId);
+    if (!found) return;
+    const cancelledPlan = {
+      ...found.message.plan,
+      lifecycleState: TASK_LIFECYCLE_STATES.CANCELLED,
+      steps: found.message.plan.steps.map((s) =>
+        s.status === 'pending' || s.status === 'running' || s.status === 'awaiting_approval' || s.status === 'paused'
+          ? { ...s, status: 'cancelled', result: { ok: false, status: 'cancelled', message: 'Cancelled by user.' } }
+          : s,
+      ),
+    };
+    updatePlanInConversation(found.conversation.id, messageId, () => cancelledPlan);
+    setStatus('Idle');
+    setExecutionStage('failed');
+  }
+
   async function runPlanSteps(conversation, messageId, initialPlan, approvedStepId = null) {
     const conversationId = conversation.id;
-    let workingPlan = {
-      ...initialPlan,
-      steps: initialPlan.steps.map((step) => ({ ...step })),
+    const taskId = initialPlan.taskId || `task-${messageId.replace(/[^A-Za-z0-9_-]/g, '')}`;
+    const existingCtrl = taskControlsRef.current.get(messageId) || {
+      paused: false,
+      cancelled: false,
     };
+    existingCtrl.paused = false;
+    existingCtrl.cancelled = false;
+    taskControlsRef.current.set(messageId, existingCtrl);
 
     setStatus('Responding');
+    setExecutionStage('executing');
 
-    for (let i = 0; i < workingPlan.steps.length; i += 1) {
-      const step = workingPlan.steps[i];
-      if (
-        step.status === 'executed' ||
-        step.status === 'denied' ||
-        step.status === 'blocked' ||
-        step.status === 'cancelled'
-      ) {
-        continue;
-      }
-
-      const failedDep = step.dependsOn.find((depId) => {
-        const depStep = workingPlan.steps.find((s) => s.stepId === depId);
-        return !depStep || depStep.status !== 'executed';
-      });
-
-      if (failedDep) {
-        workingPlan.steps[i] = {
-          ...step,
-          status: 'blocked',
-          result: {
-            ok: false,
-            status: 'blocked',
-            message: `Skipped because prerequisite "${failedDep}" did not complete.`,
-          },
-        };
-        updatePlanInConversation(conversationId, messageId, () => workingPlan);
-        continue;
-      }
-
-      const isExplicitlyApproved = approvedStepId === step.stepId;
-      if (!isExplicitlyApproved && shouldRequireStepApproval(step, permissions)) {
-        workingPlan.steps[i] = {
-          ...step,
-          status: 'awaiting_approval',
-          result: {
-            ok: false,
-            status: 'awaiting_approval',
-            message: step.requiresConfirmation
-              ? 'Confirmation required before executing this action.'
-              : 'Permission for this category is disabled in Settings; approve to run once.',
-          },
-        };
-        updatePlanInConversation(conversationId, messageId, () => workingPlan);
-        setStatus('Idle');
-        return;
-      }
-
-      workingPlan.steps[i] = {
-        ...step,
-        status: 'running',
-        result: {
-          ok: false,
-          status: 'running',
-          message: 'Executing via Electron device bridge...',
-        },
-      };
-      updatePlanInConversation(conversationId, messageId, () => workingPlan);
-
-      const requestParams =
-        isExplicitlyApproved && step.actionId === 'write_file'
-          ? { ...step.params, overwrite: true }
-          : step.params;
-
-      const result = await executeActionSafely({
-        requestId: step.requestId,
-        actionId: step.actionId,
-        params: requestParams,
-        userApproved: isExplicitlyApproved,
-      });
-
-      if (result?.status === 'confirmation_required') {
-        workingPlan.steps[i] = {
-          ...workingPlan.steps[i],
-          params:
-            step.actionId === 'write_file'
-              ? { ...step.params, overwrite: true }
-              : step.params,
-          status: 'awaiting_approval',
-          result,
-        };
-        updatePlanInConversation(conversationId, messageId, () => workingPlan);
-        setStatus('Idle');
-        return;
-      }
-
-      const nextStatus = result?.ok
-        ? 'executed'
-        : result?.status === 'denied' || result?.status === 'rejected'
-          ? result.status
-          : 'error';
-
-      workingPlan.steps[i] = {
-        ...workingPlan.steps[i],
-        status: nextStatus,
-        result,
-      };
-      updatePlanInConversation(conversationId, messageId, () => workingPlan);
-    }
-
-    setStatus('Idle');
-
-    const executedCount = workingPlan.steps.filter((s) => s.status === 'executed').length;
-    await persistMessageIfSynced(conversation, {
-      role: 'assistant',
-      content: summarizePlanOutcome(workingPlan),
-      status: executedCount === workingPlan.steps.length ? 'completed' : 'incomplete',
-      planSummary: {
-        title: workingPlan.title,
-        totalSteps: workingPlan.steps.length,
-        completedSteps: executedCount,
+    const finalPlan = await runOrchestratedPlan({
+      taskId,
+      initialPlan,
+      permissions,
+      approvedStepId,
+      controlRef: { current: existingCtrl },
+      executeStep: (payload) => executeActionSafely(payload),
+      onLifecycleChange: (lifecycleState) => {
+        if (lifecycleState === TASK_LIFECYCLE_STATES.AWAITING_PERMISSION) {
+          setStatus('Idle');
+          setExecutionStage('awaiting_approval');
+        } else if (lifecycleState === TASK_LIFECYCLE_STATES.PAUSED) {
+          setStatus('Idle');
+          setExecutionStage('idle');
+        } else if (
+          lifecycleState === TASK_LIFECYCLE_STATES.RUNNING ||
+          lifecycleState === TASK_LIFECYCLE_STATES.WAITING_FOR_APPLICATION ||
+          lifecycleState === TASK_LIFECYCLE_STATES.RETRYING ||
+          lifecycleState === TASK_LIFECYCLE_STATES.RESUMING
+        ) {
+          setStatus('Responding');
+          setExecutionStage('executing');
+        }
+      },
+      onPlanUpdate: (updatedPlan, lifecycleState) => {
+        updatePlanInConversation(conversationId, messageId, () => ({
+          ...updatedPlan,
+          lifecycleState,
+        }));
       },
     });
+
+    const finalLifecycle = finalPlan.lifecycleState || TASK_LIFECYCLE_STATES.COMPLETED;
+    if (finalLifecycle === TASK_LIFECYCLE_STATES.AWAITING_PERMISSION) {
+      setStatus('Idle');
+      setExecutionStage('awaiting_approval');
+    } else if (finalLifecycle === TASK_LIFECYCLE_STATES.PAUSED) {
+      setStatus('Idle');
+      setExecutionStage('idle');
+    } else if (
+      finalLifecycle === TASK_LIFECYCLE_STATES.FAILED ||
+      finalLifecycle === TASK_LIFECYCLE_STATES.CANCELLED
+    ) {
+      setStatus('Idle');
+      setExecutionStage('failed');
+    } else {
+      setStatus('Idle');
+      setExecutionStage('completed');
+    }
+
+    const executedCount = finalPlan.steps.filter((s) => s.status === 'executed').length;
+    const summaryText = summarizeOrchestratedPlan(finalPlan, finalLifecycle);
+
+    persistTaskRecord({
+      taskId,
+      instruction:
+        finalPlan.goalAnalysis?.originalInstruction || finalPlan.title || 'Task Execution',
+      goalSummary: finalPlan.goalAnalysis?.goalSummary || finalPlan.summary || '',
+      sourceMode: activeMode === 'voice' ? 'voice' : 'chat',
+      targetApp: finalPlan.goalAnalysis?.targetApp || '',
+      lifecycleState: finalLifecycle,
+      currentStepLabel: finalPlan.currentStepLabel || '',
+      totalSteps: finalPlan.steps.length,
+      completedSteps: executedCount,
+      retryCount: Number(finalPlan.retryCount || 0),
+      statusMessage: summaryText,
+      steps: finalPlan.steps.map((s) => ({
+        stepId: s.stepId,
+        actionId: s.actionId,
+        label: s.label,
+        status: s.status,
+        attempts: Number(s.attempts || 0),
+        resultMessage: s.result?.message || '',
+      })),
+    });
+
+    if (
+      finalLifecycle === TASK_LIFECYCLE_STATES.COMPLETED ||
+      finalLifecycle === TASK_LIFECYCLE_STATES.FAILED ||
+      finalLifecycle === TASK_LIFECYCLE_STATES.CANCELLED
+    ) {
+      await persistMessageIfSynced(conversation, {
+        role: 'assistant',
+        content: summaryText,
+        status: finalLifecycle === TASK_LIFECYCLE_STATES.COMPLETED ? 'completed' : 'incomplete',
+        planSummary: {
+          title: finalPlan.title,
+          totalSteps: finalPlan.steps.length,
+          completedSteps: executedCount,
+        },
+      });
+    }
   }
 
   function sendTextMessage(rawText) {
@@ -691,14 +740,24 @@ function App() {
 
     setInputValue('');
     setStatus('Thinking');
+    setExecutionStage('understanding');
     clearPendingTimers();
+
+    const planStageTimer = setTimeout(() => {
+      setExecutionStage('planning');
+    }, 140);
 
     const planTimer = setTimeout(() => {
       const planned = buildExecutionPlan(sanitizedText);
       const replyTime = formatTime();
       const assistantMessageId = `msg-${Date.now()}-assistant`;
 
-      if (!planned || planned.kind === 'blocked' || planned.kind === 'clarification') {
+      if (
+        !planned ||
+        planned.kind === 'blocked' ||
+        planned.kind === 'clarification' ||
+        planned.kind === 'unsupported_capability'
+      ) {
         const replyContent = planned
           ? planned.summary
           : buildUnsupportedInstructionMessage(sanitizedText);
@@ -728,9 +787,11 @@ function App() {
           status: 'completed',
         });
         setStatus('Idle');
+        setExecutionStage(planned?.kind === 'clarification' ? 'awaiting_approval' : 'failed');
         return;
       }
 
+      setExecutionStage('planning');
       const assistantMessage = {
         id: assistantMessageId,
         role: 'assistant',
@@ -755,7 +816,7 @@ function App() {
       runPlanSteps(targetConversation, assistantMessageId, planned);
     }, 320);
 
-    timersRef.current.push(planTimer);
+    timersRef.current.push(planStageTimer, planTimer);
   }
 
   function handleApproveStep(messageId, stepId) {
@@ -1121,6 +1182,10 @@ function App() {
 
   function handleCancelExecution() {
     clearPendingTimers();
+    taskControlsRef.current.forEach((ctrl) => {
+      ctrl.cancelled = true;
+      ctrl.paused = false;
+    });
     setStatus('Idle');
     if (!activeConversation) {
       return;
@@ -1242,6 +1307,7 @@ function App() {
         <VoiceWorkspace
           assistantName={effectiveAssistantName}
           status={status}
+          executionStage={executionStage}
           wakeWordEnabled={wakeWordEnabled}
           preferredLocale="en-US"
           reducedMotion={reducedMotion}
@@ -1253,6 +1319,9 @@ function App() {
           onCancelExecution={handleCancelExecution}
           onApproveStep={handleApproveStep}
           onDenyStep={handleDenyStep}
+          onPauseTask={handlePauseTask}
+          onResumeTask={handleResumeTask}
+          onCancelTask={handleCancelTask}
           onSwitchToChat={() => switchMode('chat')}
           onBackToModeSelect={() => switchMode('select')}
           onOpenSettings={() => setIsSettingsOpen(true)}
@@ -1297,7 +1366,19 @@ function App() {
 
         {backendNotice && (
           <div className="backend-banner" role="status">
-            {backendNotice}
+            <span>{backendNotice}</span>
+            <button
+              type="button"
+              className="backend-banner__btn"
+              onClick={async () => {
+                const auth = getAuthClient();
+                if (auth?.currentUser) {
+                  await hydrateAuthenticatedUser(auth.currentUser);
+                }
+              }}
+            >
+              Reconnect Sync
+            </button>
           </div>
         )}
 
@@ -1320,6 +1401,9 @@ function App() {
           onSelectPrompt={(prompt) => sendTextMessage(prompt)}
           onApproveStep={handleApproveStep}
           onDenyStep={handleDenyStep}
+          onPauseTask={handlePauseTask}
+          onResumeTask={handleResumeTask}
+          onCancelTask={handleCancelTask}
         />
       </div>
 

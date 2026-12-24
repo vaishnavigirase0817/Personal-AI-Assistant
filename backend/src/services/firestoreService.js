@@ -58,6 +58,10 @@ function createFirestoreService(getDb) {
     return userDocRef(db, uid).collection('devices');
   }
 
+  function tasksColRef(db, uid) {
+    return userDocRef(db, uid).collection('tasks');
+  }
+
   async function deleteDocsInBatches(db, docRefs, batchSize = 400) {
     for (let i = 0; i < docRefs.length; i += batchSize) {
       const chunk = docRefs.slice(i, i + batchSize);
@@ -412,21 +416,88 @@ function createFirestoreService(getDb) {
     return { deleted: true, deviceId };
   }
 
+  async function upsertTask(uid, payload) {
+    const db = requireDb();
+    const now = new Date().toISOString();
+    const colRef = tasksColRef(db, uid);
+    const taskRef = payload.taskId ? colRef.doc(payload.taskId) : colRef.doc();
+    const existingSnap = await taskRef.get();
+
+    const record = {
+      id: taskRef.id,
+      instruction: payload.instruction,
+      goalSummary: payload.goalSummary,
+      sourceMode: payload.sourceMode,
+      targetApp: payload.targetApp,
+      lifecycleState: payload.lifecycleState,
+      currentStepLabel: payload.currentStepLabel,
+      totalSteps: payload.totalSteps,
+      completedSteps: payload.completedSteps,
+      retryCount: payload.retryCount,
+      statusMessage: payload.statusMessage,
+      steps: payload.steps || [],
+      createdAt: existingSnap.exists ? existingSnap.data().createdAt : now,
+      updatedAt: now,
+    };
+
+    await taskRef.set(record, { merge: true });
+    return record;
+  }
+
+  async function listTasks(uid, { limit = 50, cursor = null } = {}) {
+    const db = requireDb();
+    const colRef = tasksColRef(db, uid);
+    return runPaginatedQuery(colRef, colRef.orderBy('updatedAt', 'desc'), { limit, cursor });
+  }
+
+  async function updateTask(uid, taskId, updates) {
+    const db = requireDb();
+    const ref = tasksColRef(db, uid).doc(taskId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      throw new ApiError(404, 'TASK_NOT_FOUND', 'Task not found for this authenticated user.');
+    }
+    await ref.set(
+      {
+        ...updates,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true },
+    );
+    const updated = await ref.get();
+    return { id: updated.id, ...updated.data() };
+  }
+
+  async function deleteTask(uid, taskId) {
+    const db = requireDb();
+    const ref = tasksColRef(db, uid).doc(taskId);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      throw new ApiError(404, 'TASK_NOT_FOUND', 'Task not found for this authenticated user.');
+    }
+    await ref.delete();
+    return { deleted: true, taskId };
+  }
+
   return {
     clearConversationMessages,
     createConversation,
     deleteConversation,
+    deleteTask,
     getConversationMessages,
     getUserPreferences,
     getUserProfile,
     listConversations,
     listDevices,
+    listTasks,
     registerDevice,
     saveConversationMessage,
     unregisterDevice,
     updateDevice,
+    updateTask,
     updateUserPreferences,
     updateUserProfile,
+    upsertTask,
     verifyAndSyncUserProfile,
   };
 }

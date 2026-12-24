@@ -32,13 +32,19 @@
       "!**/*.test.*",
       "!.env*"
     ],
+    "asarUnpack": [
+      "electron/scripts/**"
+    ],
     "extraResources": [
       {
         "from": "../../shared",
         "to": "shared",
         "filter": [
           "actions.cjs",
-          "actionContracts.json"
+          "actionContracts.json",
+          "capabilityRegistry.json",
+          "popupPolicy.cjs",
+          "goalEngine.cjs"
         ]
       }
     ],

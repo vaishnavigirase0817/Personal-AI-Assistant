@@ -68,7 +68,8 @@
         "paint": { "label": "Paint" },
         "chrome": { "label": "Google Chrome" },
         "edge": { "label": "Microsoft Edge" },
-        "vscode": { "label": "Visual Studio Code" }
+        "vscode": { "label": "Visual Studio Code" },
+        "antigravity": { "label": "Antigravity IDE" }
       }
     },
     "open_app_or_web": {
@@ -243,6 +244,121 @@
       "riskLevel": "high",
       "requiresConfirmation": true,
       "allowedParams": ["rootId", "relativePath"]
+    },
+    "detect_app_window": {
+      "actionId": "detect_app_window",
+      "label": "Detect Application Window",
+      "description": "Find running application windows matching an allowlisted app, process name, or window title.",
+      "permissionLevel": "device.ui.observe",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["appId", "processName", "titleContains"]
+    },
+    "read_window_ui": {
+      "actionId": "read_window_ui",
+      "label": "Inspect Application UI State",
+      "description": "Read accessible UI controls, status text, and visible modal dialogs from a running desktop window.",
+      "permissionLevel": "device.ui.observe",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["processName", "titleContains", "maxElements"]
+    },
+    "capture_window_screenshot": {
+      "actionId": "capture_window_screenshot",
+      "label": "Capture Verification Screenshot",
+      "description": "Capture a screenshot of a matched application window or screen into the user's authorized workspace screenshots folder.",
+      "permissionLevel": "device.ui.capture_verification",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["processName", "titleContains", "label"]
+    },
+    "click_ui_control": {
+      "actionId": "click_ui_control",
+      "label": "Click Accessible UI Control",
+      "description": "Invoke or click an explicitly identified accessible button or control in a target window under strict popup & risk governance.",
+      "permissionLevel": "device.ui.interact",
+      "permissionCategory": "high_impact",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "requiresConfirmation": true,
+      "allowedParams": [
+        "processName",
+        "titleContains",
+        "controlName",
+        "automationId",
+        "controlType",
+        "dialogTitle",
+        "dialogText",
+        "taskAuthorizedForContinuation"
+      ]
+    },
+    "type_ui_text": {
+      "actionId": "type_ui_text",
+      "label": "Type Into Accessible Input",
+      "description": "Enter non-secret text into an explicitly identified editable control. Secrets are strictly rejected.",
+      "permissionLevel": "device.ui.interact",
+      "permissionCategory": "high_impact",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "requiresConfirmation": true,
+      "allowedParams": ["processName", "titleContains", "controlName", "automationId", "text", "submit"]
+    },
+    "handle_app_popup": {
+      "actionId": "handle_app_popup",
+      "label": "Inspect & Handle Application Popup",
+      "description": "Inspect dialogs owned by a running application, classify against safety policy, and either proceed with authorized routine continuation or request explicit confirmation.",
+      "permissionLevel": "device.ui.popup_governed",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "medium",
+      "requiresConfirmation": false,
+      "allowedParams": [
+        "appName",
+        "processName",
+        "titleContains",
+        "allowRoutineContinuation",
+        "preferredButtons"
+      ]
+    },
+    "wait_for_app_state": {
+      "actionId": "wait_for_app_state",
+      "label": "Check Application Progress State",
+      "description": "Observe whether a running application task has finished, is still active, or opened a dialog.",
+      "permissionLevel": "device.ui.observe",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["processName", "titleContains", "expectedState"]
+    },
+    "inspect_workspace_project": {
+      "actionId": "inspect_workspace_project",
+      "label": "Inspect Workspace Project",
+      "description": "Scan a project inside Documents, Desktop, or Downloads for manifests, source files, and diagnostics.",
+      "permissionLevel": "device.filesystem.workspace_read",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "workspaceRelativePath"]
+    },
+    "run_workspace_program": {
+      "actionId": "run_workspace_program",
+      "label": "Run Authorized Workspace Program or Check",
+      "description": "Compile or execute an allowlisted project runner (Java, Node, Python, npm lint/test/build) inside an authorized workspace. Always requires confirmation.",
+      "permissionLevel": "device.workspace.execute_runner",
+      "permissionCategory": "high_impact",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "requiresConfirmation": true,
+      "allowedRunners": ["java_run", "node_run", "python_run", "npm_test", "npm_lint", "npm_build"],
+      "allowedParams": ["rootId", "workspaceRelativePath", "runner", "entryFile"]
     }
   }
 }

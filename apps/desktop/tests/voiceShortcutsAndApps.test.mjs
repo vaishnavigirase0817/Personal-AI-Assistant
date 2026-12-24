@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { buildExecutionPlan } from '../src/data/taskPlanner.js';
-import { mapSpeechError, parseSpokenTranscript } from '../src/services/voiceEngine.js';
+import {
+  deriveVoiceDisplayState,
+  inspectVoiceCapabilities,
+  mapSpeechError,
+  parseSpokenTranscript,
+  startLiveVoiceCapture,
+} from '../src/services/voiceEngine.js';
 import { createTabChordTracker } from '../src/utils/shortcuts.js';
 
 const require = createRequire(import.meta.url);
@@ -13,6 +20,12 @@ const {
   validateGlobalAccelerator,
 } = require('../electron/shortcutManager.cjs');
 const { executeDeviceAction } = require('../electron/deviceAgent.cjs');
+const {
+  createNativeVoiceManager,
+  normalizeLocale,
+  parseNativeVoiceOutput,
+  resolveVoiceScriptPath,
+} = require('../electron/voiceCapture.cjs');
 
 describe('ASTRIX Keyboard Shortcuts & Tab Chord Navigation', () => {
   it('switches modes cleanly on Tab+V and Tab+C without interfering with normal Tab or text typing', () => {
@@ -205,5 +218,229 @@ describe('ASTRIX Voice Parser & App-or-Web Discovery', () => {
     assert.match(mainSource, /permission === 'media'/);
     assert.match(mainSource, /app\.on\('will-quit'/);
     assert.match(mainSource, /shortcutManager\.unregisterAll/);
+    assert.match(mainSource, /ms-settings:privacy-speech/);
+  });
+
+  it('normalizes voice locales, parses native Windows STT output, and handles capture/cancel cleanly', async () => {
+    assert.equal(normalizeLocale('en-IN'), 'en-IN');
+    assert.equal(normalizeLocale('en-US; whoami'), 'en-US');
+    assert.equal(fs.existsSync(resolveVoiceScriptPath()), true);
+
+    const okParsed = parseNativeVoiceOutput(
+      '{"ok":true,"status":"recognized","transcript":"ASTRIX open Instagram","errorCode":"","message":"Speech recognized."}',
+    );
+    assert.equal(okParsed.ok, true);
+    assert.equal(okParsed.transcript, 'ASTRIX open Instagram');
+
+    const privacyErr = parseNativeVoiceOutput(
+      '{"ok":false,"status":"privacy_required","transcript":"","errorCode":"speech-privacy-required","message":"Enable Windows Speech."}',
+    );
+    assert.equal(privacyErr.ok, false);
+    assert.equal(privacyErr.errorCode, 'speech-privacy-required');
+    assert.match(mapSpeechError('speech-privacy-required'), /Online Speech Recognition/i);
+
+    let capturedArgs = null;
+    let capturedOpts = null;
+    const mgr = createNativeVoiceManager({
+      platform: 'win32',
+      execFileImpl: (_bin, args, opts, cb) => {
+        capturedArgs = args;
+        capturedOpts = opts;
+        setTimeout(() => {
+          cb(
+            null,
+            '{"ok":true,"status":"recognized","transcript":"open notepad","errorCode":"","message":"Speech recognized."}',
+            '',
+          );
+        }, 5);
+        return { kill() {} };
+      },
+    });
+
+    const captureRes = await mgr.startCapture({ locale: 'en-US; calc.exe' });
+    assert.equal(captureRes.ok, true);
+    assert.equal(captureRes.transcript, 'open notepad');
+    assert.equal(capturedOpts.shell, false);
+    assert.equal(capturedArgs.includes('en-US'), true);
+  });
+
+  it('routes Electron voice capture through native bridge without falling back to Chromium webkitSpeechRecognition network failure', async () => {
+    const fakeWin = {
+      desktopAPI: {
+        startNativeVoiceCapture: async () => ({
+          ok: true,
+          status: 'recognized',
+          transcript: 'ASTRIX, create a folder named College Projects on my Desktop',
+          errorCode: '',
+          message: 'Speech recognized.',
+        }),
+        cancelNativeVoiceCapture: async () => ({ ok: true, cancelled: true }),
+      },
+    };
+    const caps = inspectVoiceCapabilities(fakeWin);
+    assert.equal(caps.hasNativeDesktopVoice, true);
+    assert.equal(caps.hasSpeechRecognition, true);
+
+    const finals = [];
+    const ends = [];
+    await new Promise((resolve) => {
+      startLiveVoiceCapture({
+        locale: 'en-US',
+        win: fakeWin,
+        nav: null,
+        onFinal: (t) => finals.push(t),
+        onEnd: (e) => {
+          ends.push(e);
+          resolve();
+        },
+      });
+    });
+
+    assert.equal(finals[0], 'ASTRIX, create a folder named College Projects on my Desktop');
+    assert.equal(ends[0].completedWithFinal, true);
+  });
+
+  it('prevents interim execution, prevents duplicate final submissions, and handles mic permission errors and restart cleanly', async () => {
+    // 1. Microphone permission denial in Browser mode
+    await assert.rejects(
+      () =>
+        startLiveVoiceCapture({
+          win: {},
+          nav: {
+            mediaDevices: {
+              getUserMedia: async () => {
+                throw new Error('Permission dismissed');
+              },
+            },
+          },
+        }),
+      /Permission dismissed/,
+    );
+
+    // 2. Duplicate final events and interim transcripts must not trigger duplicate execution
+    class FakeSpeechRecognition {
+      start() {
+        queueMicrotask(() => {
+          this.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: false, 0: { transcript: 'open' } }],
+          });
+          this.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: true, 0: { transcript: 'Open Chrome.' } }],
+          });
+          this.onresult?.({
+            resultIndex: 0,
+            results: [{ isFinal: true, 0: { transcript: 'Open Chrome.' } }],
+          });
+          this.onend?.();
+        });
+      }
+      stop() {}
+      abort() {}
+    }
+
+    const fakeBrowserWin = { SpeechRecognition: FakeSpeechRecognition };
+    let trackStopped = false;
+    const fakeBrowserNav = {
+      mediaDevices: {
+        getUserMedia: async () => ({
+          getTracks: () => [{ stop: () => { trackStopped = true; } }],
+        }),
+      },
+    };
+
+    const interims = [];
+    const finals = [];
+    await new Promise((resolve) => {
+      startLiveVoiceCapture({
+        win: fakeBrowserWin,
+        nav: fakeBrowserNav,
+        onInterim: (t) => interims.push(t),
+        onFinal: (t) => finals.push(t),
+        onEnd: () => resolve(),
+      });
+    });
+
+    assert.equal(trackStopped, true);
+    assert.deepEqual(interims, ['open']);
+    assert.deepEqual(finals, ['Open Chrome.']);
+
+    // 3. Unknown WinRT end status maps cleanly to no-speech (no unhandled error crash)
+    const unknownSilence = parseNativeVoiceOutput(
+      '{"ok":false,"status":"no_speech","transcript":"","errorCode":"no-speech","message":"No clear speech was detected."}',
+    );
+    assert.equal(unknownSilence.errorCode, 'no-speech');
+  });
+
+  it('plans spoken commands with punctuation and multi-step conjunctions and executes them via Device Agent', async () => {
+    const instrPlan = buildExecutionPlan('Open Instagram.');
+    assert.equal(instrPlan.steps[0].actionId, 'open_app_or_web');
+    assert.equal(instrPlan.steps[0].params.targetId, 'instagram');
+
+    const chromePlan = buildExecutionPlan('Open Chrome.');
+    assert.equal(chromePlan.steps[0].actionId, 'open_app');
+    assert.equal(chromePlan.steps[0].params.appId, 'chrome');
+
+    const vscodePlan = buildExecutionPlan('Open VS Code.');
+    assert.equal(vscodePlan.steps[0].actionId, 'open_app');
+    assert.equal(vscodePlan.steps[0].params.appId, 'vscode');
+
+    const downloadsPlan = buildExecutionPlan('Open Downloads folder.');
+    assert.equal(downloadsPlan.steps[0].actionId, 'open_known_folder');
+    assert.equal(downloadsPlan.steps[0].params.folderId, 'downloads');
+
+    const bareFolderPlan = buildExecutionPlan('Create a folder named MyProject.');
+    assert.equal(bareFolderPlan.steps[0].actionId, 'create_folder');
+    assert.equal(bareFolderPlan.steps[0].params.relativePath, 'MyProject');
+
+    const multiStepPlan = buildExecutionPlan('Open VS Code and open my Desktop folder.');
+    assert.equal(multiStepPlan.kind, 'plan');
+    assert.equal(multiStepPlan.steps.length, 2);
+    assert.equal(multiStepPlan.steps[0].actionId, 'open_app');
+    assert.equal(multiStepPlan.steps[0].params.appId, 'vscode');
+    assert.equal(multiStepPlan.steps[1].actionId, 'open_known_folder');
+    assert.equal(multiStepPlan.steps[1].params.folderId, 'desktop');
+    assert.deepEqual(multiStepPlan.steps[1].dependsOn, ['step-1']);
+
+    // Real temp Desktop folder creation from spoken transcript
+    const desktopFolderPlan = buildExecutionPlan('Create a folder named ASTRIX Test on Desktop.');
+    assert.equal(desktopFolderPlan.steps[0].actionId, 'create_folder');
+    assert.equal(desktopFolderPlan.steps[0].params.rootId, 'desktop');
+    assert.equal(desktopFolderPlan.steps[0].params.relativePath, 'ASTRIX Test');
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'astrix-voice-desktop-'));
+    try {
+      const desktopDir = path.join(tmpRoot, 'Desktop');
+      fs.mkdirSync(desktopDir, { recursive: true });
+      const res = await executeDeviceAction(desktopFolderPlan.steps[0], {
+        app: { getPath: (k) => (k === 'desktop' ? desktopDir : tmpRoot) },
+        permissionPolicy: { allowSafeActions: true, allowWorkspaceFiles: true },
+      });
+      assert.equal(res.ok, true);
+      assert.equal(fs.existsSync(path.join(desktopDir, 'ASTRIX Test')), true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('derives all required Voice Mode UI states accurately without faking success', () => {
+    assert.equal(deriveVoiceDisplayState({ voicePhase: 'idle' }).label, 'Idle');
+    assert.equal(deriveVoiceDisplayState({ voicePhase: 'listening' }).label, 'Listening');
+    assert.equal(deriveVoiceDisplayState({ voicePhase: 'processing' }).label, 'Processing speech');
+    assert.equal(deriveVoiceDisplayState({ status: 'Thinking', executionStage: 'understanding' }).label, 'Understanding command');
+    assert.equal(deriveVoiceDisplayState({ status: 'Thinking', executionStage: 'planning' }).label, 'Planning action');
+    assert.equal(deriveVoiceDisplayState({ status: 'Responding', executionStage: 'executing' }).label, 'Executing');
+    assert.equal(deriveVoiceDisplayState({ executionStage: 'awaiting_approval' }).label, 'Waiting for approval');
+    assert.equal(deriveVoiceDisplayState({ executionStage: 'completed' }).label, 'Successfully completed');
+    assert.equal(deriveVoiceDisplayState({ executionStage: 'failed' }).label, 'Failed');
+    assert.equal(
+      deriveVoiceDisplayState({ voicePhase: 'error', voiceErrorCode: 'not-allowed' }).label,
+      'Microphone permission denied',
+    );
+    assert.equal(
+      deriveVoiceDisplayState({ hasSpeechRecognition: false }).label,
+      'Speech recognition unavailable',
+    );
   });
 });

@@ -13,6 +13,20 @@ contextBridge.exposeInMainWorld(
         idToken: typeof idToken === 'string' ? idToken : '',
       }),
     clearSession: () => ipcRenderer.invoke('assistant:clear-session'),
+    startNativeVoiceCapture: (options) =>
+      ipcRenderer.invoke('assistant:native-voice-capture', {
+        locale: options && typeof options.locale === 'string' ? options.locale : 'en-US',
+      }),
+    cancelNativeVoiceCapture: () => ipcRenderer.invoke('assistant:native-voice-cancel'),
+    onNativeVoicePhase: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:voice-phase', listener);
+      return () => ipcRenderer.removeListener('assistant:voice-phase', listener);
+    },
+    openSpeechPrivacySettings: () => ipcRenderer.invoke('assistant:open-speech-settings'),
     getShortcuts: () => ipcRenderer.invoke('assistant:get-shortcuts'),
     updateShortcuts: (shortcuts) => {
       if (!shortcuts || typeof shortcuts !== 'object' || Array.isArray(shortcuts)) {
@@ -39,6 +53,17 @@ contextBridge.exposeInMainWorld(
       return ipcRenderer.invoke('assistant:update-permissions', {
         allowSafeActions: Boolean(permissions.allowSafeActions),
         allowWorkspaceFiles: Boolean(permissions.allowWorkspaceFiles),
+      });
+    },
+    backendRequest: (payload) => {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return Promise.resolve({ ok: false, status: 400, networkError: false, json: null });
+      }
+      return ipcRenderer.invoke('assistant:backend-request', {
+        method: typeof payload.method === 'string' ? payload.method : 'GET',
+        pathSuffix: typeof payload.pathSuffix === 'string' ? payload.pathSuffix : '/health',
+        token: typeof payload.token === 'string' ? payload.token : '',
+        body: payload.body,
       });
     },
     executeAction: (payload) => {

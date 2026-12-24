@@ -15,6 +15,9 @@ export function ChatArea({
   onSelectPrompt,
   onApproveStep,
   onDenyStep,
+  onPauseTask,
+  onResumeTask,
+  onCancelTask,
 }) {
   const resultsEndRef = useRef(null);
   const hasMessages = messages.length > 0;
@@ -120,6 +123,9 @@ export function ChatArea({
                           plan={entry.execution.plan}
                           onApproveStep={onApproveStep}
                           onDenyStep={onDenyStep}
+                          onPauseTask={onPauseTask}
+                          onResumeTask={onResumeTask}
+                          onCancelTask={onCancelTask}
                         />
                       )}
                     </div>

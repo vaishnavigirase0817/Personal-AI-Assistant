@@ -77,6 +77,28 @@ service cloud.firestore {
           && request.resource.data.deviceName.size() <= 120
           && request.resource.data.platform in ['win32', 'android', 'darwin', 'linux'];
       }
+
+      match /tasks/{taskId} {
+        allow read, delete: if isOwner(uid);
+        allow create, update: if isOwner(uid)
+          && hasNoForbiddenSecretKeys(request.resource.data)
+          && request.resource.data.instruction is string
+          && request.resource.data.instruction.size() <= 4000
+          && request.resource.data.lifecycleState in [
+            'created',
+            'planning',
+            'awaiting_permission',
+            'running',
+            'waiting_for_application',
+            'waiting_for_user_input',
+            'retrying',
+            'paused',
+            'resuming',
+            'completed',
+            'failed',
+            'cancelled'
+          ];
+      }
     }
   }
 }

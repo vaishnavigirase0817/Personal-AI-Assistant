@@ -168,8 +168,13 @@ public class ${className} {
 
     public static void main(String[] args) {
         try (Scanner scanner = new Scanner(System.in)) {
-            System.out.print("Enter an integer: ");
-            int value = scanner.nextInt();
+            int value;
+            if (args.length > 0) {
+                value = Integer.parseInt(args[0]);
+            } else {
+                System.out.print("Enter an integer: ");
+                value = scanner.hasNextInt() ? scanner.nextInt() : 17;
+            }
             if (isPrime(value)) {
                 System.out.println(value + " is a prime number.");
             } else {
@@ -198,8 +203,13 @@ public class ${className} {
 
     public static void main(String[] args) {
         try (Scanner scanner = new Scanner(System.in)) {
-            System.out.print("Enter a non-negative integer: ");
-            int n = scanner.nextInt();
+            int n;
+            if (args.length > 0) {
+                n = Integer.parseInt(args[0]);
+            } else {
+                System.out.print("Enter a non-negative integer: ");
+                n = scanner.hasNextInt() ? scanner.nextInt() : 5;
+            }
             System.out.println("Factorial of " + n + " is: " + factorial(n));
         }
     }
@@ -225,8 +235,13 @@ public class ${className} {
 
     public static void main(String[] args) {
         try (Scanner scanner = new Scanner(System.in)) {
-            System.out.print("Enter number of terms: ");
-            int terms = scanner.nextInt();
+            int terms;
+            if (args.length > 0) {
+                terms = Integer.parseInt(args[0]);
+            } else {
+                System.out.print("Enter number of terms: ");
+                terms = scanner.hasNextInt() ? scanner.nextInt() : 8;
+            }
             printFibonacci(Math.max(terms, 0));
         }
     }

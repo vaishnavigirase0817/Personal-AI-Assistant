@@ -149,4 +149,35 @@ describe('ASTRIX Desktop Bridge Runtime & Safety Checks', () => {
     );
     assert.equal(cleaned, 'Custom OAuth message');
   });
+
+  it('routes file:// packaged backend API calls and CORS-blocked loopback calls via Electron IPC proxy cleanly', async () => {
+    const proxiedCalls = [];
+    const client = createApiClient({
+      getIdTokenFn: async () => 'mock-jwt',
+      fetchFn: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      win: {
+        location: { protocol: 'file:' },
+        desktopAPI: {
+          backendRequest: async (payload) => {
+            proxiedCalls.push(payload);
+            if (payload.pathSuffix === '/health') {
+              return { ok: true, status: 200, networkError: false, json: { ok: true, firebaseConfigured: true } };
+            }
+            return { ok: true, status: 200, networkError: false, json: { ok: true, profile: { uid: 'u1' } } };
+          },
+        },
+      },
+    });
+
+    const health = await client.checkHealth();
+    assert.equal(health.ok, true);
+    assert.equal(health.firebaseConfigured, true);
+
+    const profileRes = await client.getProfile();
+    assert.equal(profileRes.profile.uid, 'u1');
+    assert.equal(proxiedCalls.length, 2);
+    assert.equal(proxiedCalls[1].pathSuffix, '/users/profile');
+  });
 });

@@ -10,6 +10,7 @@ const { executeDeviceAction } = require('./deviceAgent.cjs');
 const { startGooglePkceSignIn } = require('./oauthGoogle.cjs');
 const { createSessionAuthManager } = require('./sessionAuth.cjs');
 const { createShortcutManager } = require('./shortcutManager.cjs');
+const { createNativeVoiceManager } = require('./voiceCapture.cjs');
 
 process.on('uncaughtException', (error) => {
   console.error('[electron] Uncaught exception:', error);
@@ -201,6 +202,13 @@ function focusAndSendModeShortcut(mode) {
 const shortcutManager = createShortcutManager({
   globalShortcutApi: globalShortcut,
   onTriggerMode: focusAndSendModeShortcut,
+});
+const nativeVoiceManager = createNativeVoiceManager({
+  onPhaseChange: (phase) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('assistant:voice-phase', { phase });
+    }
+  },
 });
 
 const actionStatusLog = [];
@@ -412,7 +420,58 @@ function registerIpcHandlers() {
     if (!isAuthorizedSender(event)) {
       throw new Error('Unauthorized IPC sender.');
     }
+    nativeVoiceManager.cancelActiveCapture();
     return sessionAuth.clearSession();
+  });
+
+  ipcMain.handle('assistant:native-voice-capture', async (event, payload) => {
+    if (!isAuthorizedSender(event)) {
+      return {
+        ok: false,
+        status: 'rejected',
+        transcript: '',
+        errorCode: 'unauthorized_sender',
+        message: 'Unauthorized IPC sender.',
+      };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return {
+        ok: false,
+        status: 'rejected',
+        transcript: '',
+        errorCode: 'session_locked',
+        message: sessionCheck.reason,
+      };
+    }
+    const locale = payload && typeof payload.locale === 'string' ? payload.locale : 'en-US';
+    return nativeVoiceManager.startCapture({ locale });
+  });
+
+  ipcMain.handle('assistant:native-voice-cancel', (event) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, cancelled: false };
+    }
+    return nativeVoiceManager.cancelActiveCapture();
+  });
+
+  ipcMain.handle('assistant:open-speech-settings', async (event) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, error: 'Unauthorized IPC sender.' };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return { ok: false, error: sessionCheck.reason };
+    }
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'Windows Speech Settings are only available on Windows.' };
+    }
+    try {
+      await shell.openExternal('ms-settings:privacy-speech');
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Unable to open Windows Speech Settings.' };
+    }
   });
 
   ipcMain.handle('assistant:get-shortcuts', (event) => {
@@ -444,6 +503,55 @@ function registerIpcHandlers() {
       throw new Error('Unauthorized IPC sender.');
     }
     return sessionAuth.updatePermissions(rawPermissions);
+  });
+
+  ipcMain.handle('assistant:backend-request', async (event, payload) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, status: 403, networkError: false, json: { error: { code: 'FORBIDDEN', message: 'Unauthorized IPC sender.' } } };
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { ok: false, status: 400, networkError: false, json: { error: { code: 'INVALID_REQUEST', message: 'Invalid backend request payload.' } } };
+    }
+
+    const allowedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
+    const method = typeof payload.method === 'string' ? payload.method.toUpperCase() : 'GET';
+    if (!allowedMethods.has(method)) {
+      return { ok: false, status: 400, networkError: false, json: { error: { code: 'INVALID_METHOD', message: 'Unsupported HTTP method.' } } };
+    }
+
+    const rawPath = typeof payload.pathSuffix === 'string' ? payload.pathSuffix.trim() : '';
+    const allowedPathPrefixes = ['/health', '/releases', '/auth/', '/users/', '/conversations', '/tasks', '/devices', '/planner'];
+    if (!rawPath.startsWith('/') || rawPath.includes('://') || rawPath.includes('..') || !allowedPathPrefixes.some((prefix) => rawPath.startsWith(prefix))) {
+      return { ok: false, status: 400, networkError: false, json: { error: { code: 'INVALID_PATH', message: 'Unallowlisted backend API route.' } } };
+    }
+
+    const base = desktopEnvConfig.apiBaseUrl.replace(/\/+$/, '');
+    const headers = { 'Content-Type': 'application/json' };
+    if (typeof payload.token === 'string' && payload.token.trim()) {
+      headers.Authorization = `Bearer ${payload.token.trim()}`;
+    }
+
+    try {
+      const response = await fetch(`${base}${rawPath}`, {
+        method,
+        headers,
+        body: payload.body !== undefined && method !== 'GET' ? JSON.stringify(payload.body) : undefined,
+      });
+      let json = null;
+      try {
+        json = await response.json();
+      } catch {
+        json = null;
+      }
+      return { ok: response.ok, status: response.status, networkError: false, json };
+    } catch (error) {
+      return {
+        ok: false,
+        status: 0,
+        networkError: true,
+        message: error?.message || 'Failed to fetch',
+      };
+    }
   });
 
   ipcMain.handle('assistant:execute-action', async (event, rawPayload) => {
@@ -707,6 +815,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
+    nativeVoiceManager.cancelActiveCapture();
     shortcutManager.unregisterAll();
   });
 

@@ -53,6 +53,21 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+const LIFECYCLE_LABELS = {
+  created: 'Created',
+  planning: 'Planning',
+  awaiting_permission: 'Awaiting Permission',
+  running: 'Running',
+  waiting_for_application: 'Waiting for App',
+  waiting_for_user_input: 'Waiting for Input',
+  retrying: 'Retrying',
+  paused: 'Paused',
+  resuming: 'Resuming',
+  completed: 'Completed',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+};
+
 function getSensitivityNotice(step) {
   if (step.involvesMoney) {
     return 'Money or financial service involved. Personal AI Assistant never asks for or stores PINs, CVVs, or OTPs.';
@@ -71,9 +86,22 @@ export function TaskPlanCard({
   plan,
   onApproveStep,
   onDenyStep,
+  onPauseTask,
+  onResumeTask,
+  onCancelTask,
 }) {
   const executedCount = plan.steps.filter((step) => step.status === 'executed').length;
   const totalCount = plan.steps.length;
+  const progressPct = totalCount > 0 ? Math.round((executedCount / totalCount) * 100) : 0;
+  const lifecycleState = plan.lifecycleState || 'running';
+  const lifecycleLabel = LIFECYCLE_LABELS[lifecycleState] || lifecycleState;
+  const isActiveRun =
+    lifecycleState === 'running' ||
+    lifecycleState === 'waiting_for_application' ||
+    lifecycleState === 'retrying' ||
+    lifecycleState === 'resuming';
+  const isPaused = lifecycleState === 'paused';
+  const isCancellable = isActiveRun || isPaused || lifecycleState === 'awaiting_permission';
 
   return (
     <div className="plan-card" aria-label="Task execution plan">
@@ -82,10 +110,78 @@ export function TaskPlanCard({
           <span className="plan-card__eyebrow">Task Execution Plan</span>
           <span className="plan-card__title">{plan.title}</span>
         </div>
-        <span className="plan-card__progress">
-          {executedCount}/{totalCount} completed
-        </span>
+        <div className="plan-card__status-cluster">
+          <span className={`plan-lifecycle-badge plan-lifecycle-badge--${lifecycleState}`}>
+            {lifecycleLabel}
+          </span>
+          <span className="plan-card__progress">
+            {executedCount}/{totalCount} completed
+          </span>
+        </div>
       </div>
+
+      {plan.goalAnalysis && (
+        <div className="plan-card__goal">
+          <div className="plan-card__goal-row">
+            <span className="plan-card__goal-label">Interpreted Goal:</span>
+            <span className="plan-card__goal-text">{plan.goalAnalysis.goalSummary}</span>
+          </div>
+          <div className="plan-card__goal-meta">
+            {plan.goalAnalysis.targetApp && (
+              <span className="plan-cap-tag">Target: {plan.goalAnalysis.targetApp}</span>
+            )}
+            {plan.currentStepLabel && (
+              <span className="plan-cap-tag">Current: {plan.currentStepLabel}</span>
+            )}
+            {Number(plan.retryCount || 0) > 0 && (
+              <span className="plan-cap-tag">Retries: {plan.retryCount}</span>
+            )}
+            {(plan.goalAnalysis.requiredCapabilities || []).map((cap) => (
+              <span key={cap.id} className="plan-cap-tag">
+                {cap.label}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {totalCount > 0 && (
+        <div className="plan-progress-bar" role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
+          <div className="plan-progress-bar__fill" style={{ width: `${progressPct}%` }} />
+        </div>
+      )}
+
+      {(isActiveRun || isPaused || isCancellable) && (
+        <div className="plan-controls">
+          {isActiveRun && onPauseTask && (
+            <button
+              type="button"
+              className="plan-ctrl-btn"
+              onClick={() => onPauseTask(messageId)}
+            >
+              Pause
+            </button>
+          )}
+          {isPaused && onResumeTask && (
+            <button
+              type="button"
+              className="plan-ctrl-btn plan-ctrl-btn--primary"
+              onClick={() => onResumeTask(messageId)}
+            >
+              Resume
+            </button>
+          )}
+          {isCancellable && onCancelTask && (
+            <button
+              type="button"
+              className="plan-ctrl-btn plan-ctrl-btn--danger"
+              onClick={() => onCancelTask(messageId)}
+            >
+              Cancel Task
+            </button>
+          )}
+        </div>
+      )}
 
       {plan.generatedCodePreview && (
         <details className="code-preview">

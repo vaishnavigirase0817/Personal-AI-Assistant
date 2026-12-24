@@ -372,6 +372,146 @@ function validateDeviceUpdate(body) {
   return updates;
 }
 
+const TASK_LIFECYCLE_STATES = new Set([
+  'created',
+  'planning',
+  'awaiting_permission',
+  'running',
+  'waiting_for_application',
+  'waiting_for_user_input',
+  'retrying',
+  'paused',
+  'resuming',
+  'completed',
+  'failed',
+  'cancelled',
+]);
+
+function sanitizeTaskStepSummary(step) {
+  if (!isPlainObject(step)) {
+    throw new ApiError(400, 'INVALID_TASK_STEP', 'Each task step summary must be an object.');
+  }
+  assertNoForbiddenKeys(step);
+  return {
+    stepId: typeof step.stepId === 'string' ? step.stepId.slice(0, 64) : 'step-1',
+    actionId: typeof step.actionId === 'string' ? step.actionId.slice(0, 64) : 'unknown',
+    label:
+      typeof step.label === 'string' ? redactSensitiveSecrets(step.label.slice(0, 200)) : 'Step',
+    status: typeof step.status === 'string' ? step.status.slice(0, 40) : 'pending',
+    attempts: Number.isInteger(step.attempts) && step.attempts >= 0 ? step.attempts : 0,
+    resultMessage:
+      typeof step.resultMessage === 'string'
+        ? redactSensitiveSecrets(step.resultMessage.slice(0, 500))
+        : '',
+  };
+}
+
+function validateTaskCreateOrUpsert(body) {
+  if (!isPlainObject(body)) {
+    throw new ApiError(400, 'INVALID_BODY', 'Request body must be a JSON object.');
+  }
+  assertNoForbiddenKeys(body);
+
+  if (typeof body.instruction !== 'string' || !body.instruction.trim() || body.instruction.length > 4000) {
+    throw new ApiError(400, 'INVALID_TASK_INSTRUCTION', 'instruction must be 1 to 4000 characters.');
+  }
+
+  const lifecycleState =
+    typeof body.lifecycleState === 'string' && TASK_LIFECYCLE_STATES.has(body.lifecycleState)
+      ? body.lifecycleState
+      : 'created';
+
+  const totalSteps = body.totalSteps === undefined ? 0 : body.totalSteps;
+  const completedSteps = body.completedSteps === undefined ? 0 : body.completedSteps;
+  if (
+    typeof totalSteps !== 'number' ||
+    !Number.isFinite(totalSteps) ||
+    !Number.isInteger(totalSteps) ||
+    totalSteps < 0 ||
+    typeof completedSteps !== 'number' ||
+    !Number.isFinite(completedSteps) ||
+    !Number.isInteger(completedSteps) ||
+    completedSteps < 0
+  ) {
+    throw new ApiError(400, 'INVALID_TASK_COUNTS', 'Step counts must be non-negative integers.');
+  }
+
+  const taskId = body.taskId !== undefined ? validateSafeId(body.taskId, 'taskId') : null;
+  const steps = Array.isArray(body.steps) ? body.steps.slice(0, 30).map(sanitizeTaskStepSummary) : [];
+
+  return {
+    ...(taskId ? { taskId } : {}),
+    instruction: redactSensitiveSecrets(body.instruction.trim()),
+    goalSummary:
+      typeof body.goalSummary === 'string'
+        ? redactSensitiveSecrets(body.goalSummary.trim().slice(0, 500))
+        : '',
+    sourceMode: body.sourceMode === 'voice' ? 'voice' : 'chat',
+    targetApp:
+      typeof body.targetApp === 'string'
+        ? redactSensitiveSecrets(body.targetApp.trim().slice(0, 80))
+        : '',
+    lifecycleState,
+    currentStepLabel:
+      typeof body.currentStepLabel === 'string'
+        ? redactSensitiveSecrets(body.currentStepLabel.trim().slice(0, 200))
+        : '',
+    totalSteps,
+    completedSteps,
+    retryCount:
+      typeof body.retryCount === 'number' && Number.isInteger(body.retryCount) && body.retryCount >= 0
+        ? body.retryCount
+        : 0,
+    statusMessage:
+      typeof body.statusMessage === 'string'
+        ? redactSensitiveSecrets(body.statusMessage.trim().slice(0, 1000))
+        : '',
+    steps,
+  };
+}
+
+function validateTaskUpdate(body) {
+  if (!isPlainObject(body)) {
+    throw new ApiError(400, 'INVALID_BODY', 'Request body must be a JSON object.');
+  }
+  assertNoForbiddenKeys(body);
+
+  const updates = {};
+  if (body.lifecycleState !== undefined) {
+    if (typeof body.lifecycleState !== 'string' || !TASK_LIFECYCLE_STATES.has(body.lifecycleState)) {
+      throw new ApiError(400, 'INVALID_TASK_STATE', 'Unsupported task lifecycleState.');
+    }
+    updates.lifecycleState = body.lifecycleState;
+  }
+  if (body.currentStepLabel !== undefined && typeof body.currentStepLabel === 'string') {
+    updates.currentStepLabel = redactSensitiveSecrets(body.currentStepLabel.trim().slice(0, 200));
+  }
+  if (body.completedSteps !== undefined) {
+    const val = Number(body.completedSteps);
+    if (!Number.isInteger(val) || val < 0) {
+      throw new ApiError(400, 'INVALID_TASK_COUNTS', 'completedSteps must be a non-negative integer.');
+    }
+    updates.completedSteps = val;
+  }
+  if (body.retryCount !== undefined) {
+    const val = Number(body.retryCount);
+    if (!Number.isInteger(val) || val < 0) {
+      throw new ApiError(400, 'INVALID_TASK_COUNTS', 'retryCount must be a non-negative integer.');
+    }
+    updates.retryCount = val;
+  }
+  if (body.statusMessage !== undefined && typeof body.statusMessage === 'string') {
+    updates.statusMessage = redactSensitiveSecrets(body.statusMessage.trim().slice(0, 1000));
+  }
+  if (Array.isArray(body.steps)) {
+    updates.steps = body.steps.slice(0, 30).map(sanitizeTaskStepSummary);
+  }
+  if (Object.keys(updates).length === 0) {
+    throw new ApiError(400, 'EMPTY_UPDATE', 'No valid task update fields provided.');
+  }
+  return updates;
+}
+
 module.exports = {
   ApiError,
   validateConversationCreate,
@@ -382,4 +522,6 @@ module.exports = {
   validatePreferencesUpdate,
   validateProfileUpdate,
   validateSafeId,
+  validateTaskCreateOrUpsert,
+  validateTaskUpdate,
 };

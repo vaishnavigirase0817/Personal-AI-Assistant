@@ -1,0 +1,95 @@
+{
+  "version": "4.0.0",
+  "capabilities": {
+    "application_control": {
+      "id": "application_control",
+      "label": "Application Launching & Detection",
+      "available": true,
+      "actions": ["open_app", "open_app_or_web", "detect_app_window"],
+      "description": "Detect running Windows desktop apps and launch allowlisted native or web targets."
+    },
+    "ui_automation": {
+      "id": "ui_automation",
+      "label": "Controlled Windows UI Automation",
+      "available": true,
+      "actions": ["detect_app_window", "read_window_ui", "click_ui_control", "type_ui_text", "capture_window_screenshot", "wait_for_app_state"],
+      "description": "Inspect accessible window trees, read visible controls/dialogs, capture verification screenshots, and invoke explicitly identified elements."
+    },
+    "popup_management": {
+      "id": "popup_management",
+      "label": "Smart Popup & Dialog Governance",
+      "available": true,
+      "actions": ["handle_app_popup", "read_window_ui"],
+      "description": "Inspect modal popups/dialogs and classify whether continuation is routine and authorized or requires explicit user confirmation."
+    },
+    "antigravity_adapter": {
+      "id": "antigravity_adapter",
+      "label": "Antigravity Task Adapter",
+      "available": true,
+      "actions": ["detect_app_window", "read_window_ui", "handle_app_popup", "wait_for_app_state", "capture_window_screenshot"],
+      "description": "Detect running Antigravity IDE windows, monitor active status, evaluate continuation popups, and capture verification snapshots."
+    },
+    "file_management": {
+      "id": "file_management",
+      "label": "Workspace File & Folder Management",
+      "available": true,
+      "actions": ["open_known_folder", "list_known_folder", "create_folder", "write_file", "read_file", "verify_file", "delete_file"],
+      "description": "Create, read, verify, list, and confirm-delete files/folders inside Documents, Desktop, or Downloads."
+    },
+    "code_and_ide": {
+      "id": "code_and_ide",
+      "label": "Code Editing & IDE Workflows",
+      "available": true,
+      "actions": ["create_folder", "write_file", "verify_file", "open_in_vscode", "inspect_workspace_project"],
+      "description": "Generate project folders and code files, inspect project manifests/files, and open projects in Visual Studio Code."
+    },
+    "program_execution": {
+      "id": "program_execution",
+      "label": "Authorized Program & Build Execution",
+      "available": true,
+      "actions": ["run_workspace_program", "inspect_workspace_project"],
+      "requiresConfirmation": true,
+      "description": "Compile or run allowlisted workspace programs/checks (Java, Node, Python, npm test/lint/build) with explicit user authorization."
+    },
+    "browser_navigation": {
+      "id": "browser_navigation",
+      "label": "Browser Navigation & Web Search",
+      "available": true,
+      "actions": ["open_url", "open_app_or_web"],
+      "description": "Open validated HTTPS/HTTP URLs and search queries in the default browser."
+    },
+    "task_orchestration": {
+      "id": "task_orchestration",
+      "label": "Multi-Step & Long-Running Task Orchestration",
+      "available": true,
+      "actions": ["wait_for_app_state", "capture_window_screenshot"],
+      "description": "Orchestrate dependent steps, bounded polling, retries, pause/resume, cancellation, and verification."
+    },
+    "financial_and_auth": {
+      "id": "financial_and_auth",
+      "label": "Financial & Authentication Handoffs",
+      "available": true,
+      "actions": ["open_financial_app", "initiate_payment", "auth_action"],
+      "requiresConfirmation": true,
+      "description": "Confirmed navigation to trusted financial or login portals without collecting secrets."
+    },
+    "software_installation": {
+      "id": "software_installation",
+      "label": "Software Installation",
+      "available": false,
+      "missingReason": "Automated software installation is disabled by Windows device security policy and requires manual user installation."
+    },
+    "external_messaging": {
+      "id": "external_messaging",
+      "label": "External Email & Messaging",
+      "available": false,
+      "missingReason": "No authenticated email or messaging provider is connected in this device agent yet."
+    },
+    "os_settings_mutation": {
+      "id": "os_settings_mutation",
+      "label": "System-Wide OS Settings / Registry Modification",
+      "available": false,
+      "missingReason": "Unrestricted Windows registry, UAC, network, and OS system setting mutations are blocked by policy."
+    }
+  }
+}

@@ -1,4 +1,5 @@
 const contracts = require('./actionContracts.json');
+const { classifyDialogOrControl } = require('./popupPolicy.cjs');
 
 const ACTION_CONTRACTS = Object.freeze(contracts.actions);
 const AUTHORIZED_WORKSPACE_ROOTS = Object.freeze(contracts.authorizedWorkspaceRoots);
@@ -643,6 +644,285 @@ function validateDeleteFile(params) {
   };
 }
 
+function validateSafeFilterString(value, fieldName, maxLen = 100) {
+  if (value === undefined) {
+    return { valid: true, value: '' };
+  }
+  if (typeof value !== 'string' || hasControlChars(value) || containsSensitiveSecret(value)) {
+    return { valid: false, error: `Invalid or unsafe "${fieldName}" string.` };
+  }
+  const clean = value.trim();
+  if (clean.length > maxLen) {
+    return { valid: false, error: `"${fieldName}" exceeds ${maxLen} character limit.` };
+  }
+  return { valid: true, value: clean };
+}
+
+function validateDetectAppWindow(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.detect_app_window.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for detect_app_window.' };
+  }
+  const appIdCheck = validateSafeFilterString(params.appId, 'appId', 40);
+  if (!appIdCheck.valid) return appIdCheck;
+  const procCheck = validateSafeFilterString(params.processName, 'processName', 80);
+  if (!procCheck.valid) return procCheck;
+  const titleCheck = validateSafeFilterString(params.titleContains, 'titleContains', 100);
+  if (!titleCheck.valid) return titleCheck;
+
+  if (!appIdCheck.value && !procCheck.value && !titleCheck.value) {
+    return { valid: false, error: 'detect_app_window requires appId, processName, or titleContains.' };
+  }
+
+  const normalized = {};
+  if (appIdCheck.value) normalized.appId = appIdCheck.value.toLowerCase();
+  if (procCheck.value) normalized.processName = procCheck.value;
+  if (titleCheck.value) normalized.titleContains = titleCheck.value;
+  return { valid: true, params: normalized };
+}
+
+function validateReadWindowUi(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.read_window_ui.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for read_window_ui.' };
+  }
+  const procCheck = validateSafeFilterString(params.processName, 'processName', 80);
+  if (!procCheck.valid) return procCheck;
+  const titleCheck = validateSafeFilterString(params.titleContains, 'titleContains', 100);
+  if (!titleCheck.valid) return titleCheck;
+  if (!procCheck.value && !titleCheck.value) {
+    return { valid: false, error: 'read_window_ui requires processName or titleContains.' };
+  }
+  let maxElements = 60;
+  if (params.maxElements !== undefined) {
+    const num = Number(params.maxElements);
+    if (!Number.isInteger(num) || num < 1 || num > 120) {
+      return { valid: false, error: 'maxElements must be an integer between 1 and 120.' };
+    }
+    maxElements = num;
+  }
+  const normalized = { maxElements };
+  if (procCheck.value) normalized.processName = procCheck.value;
+  if (titleCheck.value) normalized.titleContains = titleCheck.value;
+  return { valid: true, params: normalized };
+}
+
+function validateCaptureWindowScreenshot(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.capture_window_screenshot.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for capture_window_screenshot.' };
+  }
+  const procCheck = validateSafeFilterString(params.processName, 'processName', 80);
+  if (!procCheck.valid) return procCheck;
+  const titleCheck = validateSafeFilterString(params.titleContains, 'titleContains', 100);
+  if (!titleCheck.valid) return titleCheck;
+  const labelCheck = validateSafeFilterString(params.label || 'window-check', 'label', 48);
+  if (!labelCheck.valid) return labelCheck;
+  const cleanLabel = (labelCheck.value || 'window-check').replace(/[^A-Za-z0-9_-]/g, '-');
+
+  const normalized = { label: cleanLabel };
+  if (procCheck.value) normalized.processName = procCheck.value;
+  if (titleCheck.value) normalized.titleContains = titleCheck.value;
+  return { valid: true, params: normalized };
+}
+
+function validateClickUiControl(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.click_ui_control.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for click_ui_control.' };
+  }
+  const procCheck = validateSafeFilterString(params.processName, 'processName', 80);
+  if (!procCheck.valid) return procCheck;
+  const titleCheck = validateSafeFilterString(params.titleContains, 'titleContains', 100);
+  if (!titleCheck.valid) return titleCheck;
+  if (!procCheck.value && !titleCheck.value) {
+    return { valid: false, error: 'click_ui_control requires target processName or titleContains.' };
+  }
+  const controlNameCheck = validateSafeFilterString(params.controlName, 'controlName', 100);
+  if (!controlNameCheck.valid) return controlNameCheck;
+  const autoIdCheck = validateSafeFilterString(params.automationId, 'automationId', 100);
+  if (!autoIdCheck.valid) return autoIdCheck;
+  if (!controlNameCheck.value && !autoIdCheck.value) {
+    return { valid: false, error: 'click_ui_control requires explicit controlName or automationId.' };
+  }
+  const controlTypeCheck = validateSafeFilterString(params.controlType || 'Button', 'controlType', 40);
+  if (!controlTypeCheck.valid) return controlTypeCheck;
+  const dialogTitleCheck = validateSafeFilterString(params.dialogTitle, 'dialogTitle', 120);
+  if (!dialogTitleCheck.valid) return dialogTitleCheck;
+  const dialogTextCheck = validateSafeFilterString(params.dialogText, 'dialogText', 240);
+  if (!dialogTextCheck.valid) return dialogTextCheck;
+
+  return {
+    valid: true,
+    params: {
+      ...(procCheck.value ? { processName: procCheck.value } : {}),
+      ...(titleCheck.value ? { titleContains: titleCheck.value } : {}),
+      ...(controlNameCheck.value ? { controlName: controlNameCheck.value } : {}),
+      ...(autoIdCheck.value ? { automationId: autoIdCheck.value } : {}),
+      controlType: controlTypeCheck.value || 'Button',
+      ...(dialogTitleCheck.value ? { dialogTitle: dialogTitleCheck.value } : {}),
+      ...(dialogTextCheck.value ? { dialogText: dialogTextCheck.value } : {}),
+      taskAuthorizedForContinuation: Boolean(params.taskAuthorizedForContinuation),
+    },
+  };
+}
+
+function validateTypeUiText(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.type_ui_text.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for type_ui_text.' };
+  }
+  const procCheck = validateSafeFilterString(params.processName, 'processName', 80);
+  if (!procCheck.valid) return procCheck;
+  const titleCheck = validateSafeFilterString(params.titleContains, 'titleContains', 100);
+  if (!titleCheck.valid) return titleCheck;
+  if (!procCheck.value && !titleCheck.value) {
+    return { valid: false, error: 'type_ui_text requires target processName or titleContains.' };
+  }
+  const controlNameCheck = validateSafeFilterString(params.controlName, 'controlName', 100);
+  if (!controlNameCheck.valid) return controlNameCheck;
+  const autoIdCheck = validateSafeFilterString(params.automationId, 'automationId', 100);
+  if (!autoIdCheck.valid) return autoIdCheck;
+  if (!controlNameCheck.value && !autoIdCheck.value) {
+    return { valid: false, error: 'type_ui_text requires controlName or automationId.' };
+  }
+  if (typeof params.text !== 'string' || !params.text.length || params.text.length > 4000) {
+    return { valid: false, error: 'type_ui_text text must be a non-empty string up to 4000 characters.' };
+  }
+  if (hasControlChars(params.text) || containsSensitiveSecret(params.text)) {
+    return { valid: false, error: 'Secrets and control characters are rejected by type_ui_text.' };
+  }
+
+  return {
+    valid: true,
+    params: {
+      ...(procCheck.value ? { processName: procCheck.value } : {}),
+      ...(titleCheck.value ? { titleContains: titleCheck.value } : {}),
+      ...(controlNameCheck.value ? { controlName: controlNameCheck.value } : {}),
+      ...(autoIdCheck.value ? { automationId: autoIdCheck.value } : {}),
+      text: params.text,
+      submit: Boolean(params.submit),
+    },
+  };
+}
+
+function validateHandleAppPopup(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.handle_app_popup.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for handle_app_popup.' };
+  }
+  const appNameCheck = validateSafeFilterString(params.appName, 'appName', 60);
+  if (!appNameCheck.valid) return appNameCheck;
+  const procCheck = validateSafeFilterString(params.processName, 'processName', 80);
+  if (!procCheck.valid) return procCheck;
+  const titleCheck = validateSafeFilterString(params.titleContains, 'titleContains', 100);
+  if (!titleCheck.valid) return titleCheck;
+  if (!appNameCheck.value && !procCheck.value && !titleCheck.value) {
+    return { valid: false, error: 'handle_app_popup requires appName, processName, or titleContains.' };
+  }
+
+  let preferredButtons = [];
+  if (params.preferredButtons !== undefined) {
+    if (!Array.isArray(params.preferredButtons) || params.preferredButtons.length > 10) {
+      return { valid: false, error: 'preferredButtons must be an array of up to 10 strings.' };
+    }
+    for (const btn of params.preferredButtons) {
+      const btnCheck = validateSafeFilterString(btn, 'preferredButton', 40);
+      if (!btnCheck.valid || !btnCheck.value) {
+        return { valid: false, error: 'Invalid entry in preferredButtons.' };
+      }
+      preferredButtons.push(btnCheck.value);
+    }
+  }
+
+  return {
+    valid: true,
+    params: {
+      ...(appNameCheck.value ? { appName: appNameCheck.value } : {}),
+      ...(procCheck.value ? { processName: procCheck.value } : {}),
+      ...(titleCheck.value ? { titleContains: titleCheck.value } : {}),
+      allowRoutineContinuation: Boolean(params.allowRoutineContinuation),
+      preferredButtons,
+    },
+  };
+}
+
+function validateWaitForAppState(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.wait_for_app_state.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for wait_for_app_state.' };
+  }
+  const procCheck = validateSafeFilterString(params.processName, 'processName', 80);
+  if (!procCheck.valid) return procCheck;
+  const titleCheck = validateSafeFilterString(params.titleContains, 'titleContains', 100);
+  if (!titleCheck.valid) return titleCheck;
+  if (!procCheck.value && !titleCheck.value) {
+    return { valid: false, error: 'wait_for_app_state requires processName or titleContains.' };
+  }
+  const allowedStates = new Set(['running', 'completed', 'popup_free', 'dialog_or_complete']);
+  const expectedState =
+    typeof params.expectedState === 'string' && params.expectedState.trim()
+      ? params.expectedState.trim().toLowerCase()
+      : 'dialog_or_complete';
+  if (!allowedStates.has(expectedState)) {
+    return { valid: false, error: `Unsupported expectedState "${expectedState}".` };
+  }
+  return {
+    valid: true,
+    params: {
+      ...(procCheck.value ? { processName: procCheck.value } : {}),
+      ...(titleCheck.value ? { titleContains: titleCheck.value } : {}),
+      expectedState,
+    },
+  };
+}
+
+function validateInspectWorkspaceProject(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.inspect_workspace_project.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for inspect_workspace_project.' };
+  }
+  const rootCheck = validateWorkspaceRootId(params.rootId);
+  if (!rootCheck.valid) return rootCheck;
+  const pathCheck = validateWorkspaceRelativePath(params.workspaceRelativePath || '', { allowEmpty: true });
+  if (!pathCheck.valid) return pathCheck;
+  return {
+    valid: true,
+    params: {
+      rootId: rootCheck.rootId,
+      workspaceRelativePath: pathCheck.relativePath,
+    },
+  };
+}
+
+function validateRunWorkspaceProgram(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.run_workspace_program.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for run_workspace_program.' };
+  }
+  const rootCheck = validateWorkspaceRootId(params.rootId);
+  if (!rootCheck.valid) return rootCheck;
+  const wsCheck = validateWorkspaceRelativePath(params.workspaceRelativePath || '', { allowEmpty: true });
+  if (!wsCheck.valid) return wsCheck;
+
+  const allowedRunners = ACTION_CONTRACTS.run_workspace_program.allowedRunners;
+  const runner = typeof params.runner === 'string' ? params.runner.trim() : '';
+  if (!allowedRunners.includes(runner)) {
+    return { valid: false, error: `Unsupported or unallowlisted workspace runner "${runner}".` };
+  }
+
+  let entryFile = '';
+  if (params.entryFile !== undefined && params.entryFile !== '') {
+    const fileCheck = validateWorkspaceRelativePath(params.entryFile);
+    if (!fileCheck.valid) return fileCheck;
+    entryFile = fileCheck.relativePath;
+  }
+  if ((runner === 'java_run' || runner === 'node_run' || runner === 'python_run') && !entryFile) {
+    return { valid: false, error: `Runner "${runner}" requires entryFile.` };
+  }
+
+  return {
+    valid: true,
+    params: {
+      rootId: rootCheck.rootId,
+      workspaceRelativePath: wsCheck.relativePath,
+      runner,
+      ...(entryFile ? { entryFile } : {}),
+    },
+  };
+}
+
 const VALIDATORS = {
   open_app: validateOpenApp,
   open_app_or_web: validateOpenAppOrWeb,
@@ -658,6 +938,15 @@ const VALIDATORS = {
   auth_action: validateAuthAction,
   initiate_payment: validateInitiatePayment,
   delete_file: validateDeleteFile,
+  detect_app_window: validateDetectAppWindow,
+  read_window_ui: validateReadWindowUi,
+  capture_window_screenshot: validateCaptureWindowScreenshot,
+  click_ui_control: validateClickUiControl,
+  type_ui_text: validateTypeUiText,
+  handle_app_popup: validateHandleAppPopup,
+  wait_for_app_state: validateWaitForAppState,
+  inspect_workspace_project: validateInspectWorkspaceProject,
+  run_workspace_program: validateRunWorkspaceProgram,
 };
 
 /**
@@ -795,6 +1084,37 @@ function classifyActionRisk(validatedRequest) {
         classificationReason: 'URL targets an authentication, login, or account security page.',
       };
     }
+  }
+
+  if (actionId === 'click_ui_control') {
+    const popupDecision = classifyDialogOrControl({
+      ownerApp: params.processName || params.titleContains || '',
+      dialogTitle: params.dialogTitle || '',
+      dialogText: params.dialogText || '',
+      controlName: params.controlName || params.automationId || '',
+      taskAuthorizedForContinuation: Boolean(params.taskAuthorizedForContinuation),
+    });
+    return {
+      ...base,
+      permissionCategory: popupDecision.permissionCategory,
+      settingsGroup: popupDecision.requiresConfirmation ? 'sensitive' : 'safeActions',
+      riskLevel: popupDecision.riskLevel,
+      requiresConfirmation: popupDecision.requiresConfirmation,
+      targetSummary: `${params.processName || params.titleContains} -> ${params.controlName || params.automationId}`,
+      classificationReason: popupDecision.reason,
+    };
+  }
+
+  if (actionId === 'run_workspace_program') {
+    return {
+      ...base,
+      permissionCategory: 'high_impact',
+      settingsGroup: 'sensitive',
+      riskLevel: 'high',
+      requiresConfirmation: true,
+      targetSummary: `${params.runner} in ${params.rootId}/${params.workspaceRelativePath || '.'}`,
+      classificationReason: 'Executing workspace programs or build scripts always requires explicit user confirmation.',
+    };
   }
 
   return base;

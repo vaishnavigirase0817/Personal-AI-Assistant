@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { resolveSharedFile } = require('./sharedLoader.cjs');
 const {
   AUTH_TARGETS,
@@ -8,6 +8,8 @@ const {
   createActionResult,
   validateActionRequest,
 } = require(resolveSharedFile('actions.cjs'));
+const { createUiAutomationClient } = require('./uiAutomation.cjs');
+const { evaluatePopupAction, summarizeWindowObservation } = require('./adapters/antigravityAdapter.cjs');
 
 function executableExists(candidatePath) {
   if (fs.existsSync(candidatePath)) {
@@ -92,6 +94,12 @@ function resolveAppExecutable(appId) {
     vscode: [
       localAppData ? path.join(localAppData, 'Programs', 'Microsoft VS Code', 'Code.exe') : '',
       path.join(programFiles, 'Microsoft VS Code', 'Code.exe'),
+    ],
+    antigravity: [
+      localAppData ? path.join(localAppData, 'Programs', 'Antigravity IDE', 'Antigravity IDE.exe') : '',
+      localAppData ? path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe') : '',
+      path.join(programFiles, 'Antigravity IDE', 'Antigravity IDE.exe'),
+      path.join(programFiles, 'Antigravity', 'Antigravity.exe'),
     ],
   };
 
@@ -1016,6 +1024,544 @@ async function handleOpenAppOrWeb({ requestId, contract, params }, deps) {
   }
 }
 
+function execFilePromise(execFileFn, command, args, options) {
+  return new Promise((resolve) => {
+    const child = execFileFn(command, args, { ...options, shell: false }, (error, stdout, stderr) => {
+      resolve({
+        exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
+        killed: Boolean(error?.killed),
+        errorMessage: error ? error.message : '',
+        stdout: typeof stdout === 'string' ? stdout : String(stdout || ''),
+        stderr: typeof stderr === 'string' ? stderr : String(stderr || ''),
+      });
+    });
+    if (child && child.stdin && typeof child.stdin.end === 'function') {
+      try {
+        child.stdin.end();
+      } catch {
+        // Ignore already-closed stdin
+      }
+    }
+  });
+}
+
+function resolveNodeExecutable(existsSyncFn) {
+  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
+  const candidates = [
+    path.join(programFiles, 'nodejs', 'node.exe'),
+    'node',
+  ];
+  for (const candidate of candidates) {
+    if (candidate === 'node' || existsSyncFn(candidate)) {
+      return candidate;
+    }
+  }
+  return 'node';
+}
+
+function resolveTargetFilter(params) {
+  const appProcessHints = {
+    antigravity: { processName: 'Antigravity', titleContains: 'Antigravity' },
+    vscode: { processName: 'Code', titleContains: 'Visual Studio Code' },
+    chrome: { processName: 'chrome', titleContains: 'Chrome' },
+    edge: { processName: 'msedge', titleContains: 'Edge' },
+    notepad: { processName: 'notepad', titleContains: 'Notepad' },
+    calculator: { processName: 'CalculatorApp', titleContains: 'Calculator' },
+    explorer: { processName: 'explorer', titleContains: '' },
+    paint: { processName: 'mspaint', titleContains: 'Paint' },
+  };
+  if (params.appId && appProcessHints[params.appId]) {
+    return appProcessHints[params.appId];
+  }
+  return {
+    processName: params.processName || '',
+    titleContains: params.titleContains || '',
+  };
+}
+
+async function handleDetectAppWindow({ requestId, params }, deps) {
+  const filter = resolveTargetFilter(params);
+  const uiRes = await deps.uiAutomation.listWindows(filter);
+  const windows = Array.isArray(uiRes.windows) ? uiRes.windows : [];
+  if (!uiRes.ok || windows.length === 0) {
+    return createActionResult({
+      ok: false,
+      actionId: 'detect_app_window',
+      requestId,
+      status: 'error',
+      message: `No running window matched ${params.appId || params.titleContains || params.processName}.`,
+      details: { filter, windows: [] },
+    });
+  }
+  return createActionResult({
+    ok: true,
+    actionId: 'detect_app_window',
+    requestId,
+    status: 'executed',
+    message: `Detected ${windows.length} running window(s): "${windows[0].title}" (${windows[0].processName}).`,
+    details: { filter, windows, verified: true },
+  });
+}
+
+async function handleReadWindowUi({ requestId, params }, deps) {
+  const filter = resolveTargetFilter(params);
+  const uiRes = await deps.uiAutomation.readWindowUi(filter, params.maxElements || 60);
+  if (!uiRes.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'read_window_ui',
+      requestId,
+      status: 'error',
+      message: uiRes.message || 'Unable to inspect application UI.',
+      details: { filter, errorCode: uiRes.errorCode || 'uia_failed' },
+    });
+  }
+  const observation = summarizeWindowObservation(uiRes, params.titleContains || params.processName || 'Application');
+  return createActionResult({
+    ok: true,
+    actionId: 'read_window_ui',
+    requestId,
+    status: 'executed',
+    message: observation.message,
+    details: {
+      ...observation,
+      elementCount: uiRes.elementCount || 0,
+      verified: true,
+    },
+  });
+}
+
+async function handleCaptureWindowScreenshot({ requestId, params }, deps) {
+  const filter = resolveTargetFilter(params);
+  const wsCheck = resolveSafeWorkspaceTarget('documents', 'PersonalAI-Workspace/.astrix-screenshots', deps);
+  if (!wsCheck.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'capture_window_screenshot',
+      requestId,
+      status: 'error',
+      message: wsCheck.error,
+    });
+  }
+  deps.fs.mkdirSync(wsCheck.targetPath, { recursive: true });
+  const fileName = `${params.label || 'window-check'}-${Date.now()}.png`;
+  const outputPath = path.join(wsCheck.targetPath, fileName);
+
+  const shotRes = await deps.uiAutomation.captureWindowScreenshot({
+    ...filter,
+    outputPath,
+  });
+  if (!shotRes.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'capture_window_screenshot',
+      requestId,
+      status: 'error',
+      message: shotRes.message || 'Failed to capture verification screenshot.',
+      details: { filter, errorCode: shotRes.errorCode || 'screenshot_failed' },
+    });
+  }
+  const existsOnDisk = deps.existsSync(outputPath);
+  return createActionResult({
+    ok: existsOnDisk,
+    actionId: 'capture_window_screenshot',
+    requestId,
+    status: existsOnDisk ? 'executed' : 'error',
+    message: existsOnDisk
+      ? `Captured verification screenshot (${shotRes.width}x${shotRes.height}) at Documents/PersonalAI-Workspace/.astrix-screenshots/${fileName}.`
+      : 'Screenshot file was not created on disk.',
+    details: {
+      windowTitle: shotRes.window?.title || '',
+      processName: shotRes.window?.processName || '',
+      outputPath,
+      width: shotRes.width,
+      height: shotRes.height,
+      verified: existsOnDisk,
+    },
+  });
+}
+
+async function handleClickUiControl({ requestId, params }, deps) {
+  const clickRes = await deps.uiAutomation.clickUiControl({
+    processName: params.processName || '',
+    titleContains: params.titleContains || '',
+    controlName: params.controlName || '',
+    automationId: params.automationId || '',
+    controlType: params.controlType || 'Button',
+  });
+  if (!clickRes.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'click_ui_control',
+      requestId,
+      status: 'error',
+      message: clickRes.message || 'Could not click the requested accessible UI control.',
+      details: clickRes,
+    });
+  }
+  return createActionResult({
+    ok: true,
+    actionId: 'click_ui_control',
+    requestId,
+    status: 'executed',
+    message: `Invoked control "${clickRes.controlName || params.controlName || params.automationId}" in "${clickRes.window?.title || params.processName}" via ${clickRes.method || 'UIAutomation'}.`,
+    details: { ...clickRes, verified: true },
+  });
+}
+
+async function handleTypeUiText({ requestId, params }, deps) {
+  const typeRes = await deps.uiAutomation.typeUiText({
+    processName: params.processName || '',
+    titleContains: params.titleContains || '',
+    controlName: params.controlName || '',
+    automationId: params.automationId || '',
+    text: params.text,
+  });
+  if (!typeRes.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'type_ui_text',
+      requestId,
+      status: 'error',
+      message: typeRes.message || 'Could not enter text into the requested accessible input.',
+      details: typeRes,
+    });
+  }
+  return createActionResult({
+    ok: true,
+    actionId: 'type_ui_text',
+    requestId,
+    status: 'executed',
+    message: `Entered text into accessible control "${typeRes.controlName || params.controlName || params.automationId}" via ${typeRes.method || 'UIAutomation'}.`,
+    details: { ...typeRes, verified: true },
+  });
+}
+
+async function handleAppPopupAction({ requestId, params, userApproved }, deps) {
+  const filter = {
+    processName: params.processName || '',
+    titleContains: params.titleContains || params.appName || '',
+  };
+  const uiRes = await deps.uiAutomation.readWindowUi(filter, 60);
+  if (!uiRes.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'handle_app_popup',
+      requestId,
+      status: 'error',
+      message: uiRes.message || 'Target application window could not be inspected for popups.',
+      details: { filter, errorCode: uiRes.errorCode || 'window_not_found' },
+    });
+  }
+
+  const observation = summarizeWindowObservation(uiRes, params.appName || params.titleContains || 'Application');
+  if (!observation.hasPopup || !observation.popup) {
+    return createActionResult({
+      ok: true,
+      actionId: 'handle_app_popup',
+      requestId,
+      status: 'executed',
+      message: observation.rendererAccessibilityExposed
+        ? `No popup dialog is currently open in "${uiRes.window?.title}".`
+        : `No OS-level modal popup detected for "${uiRes.window?.title}" (Chromium internal renderer elements are not exposed over UIA).`,
+      details: {
+        ...observation,
+        popupHandled: false,
+        verified: true,
+      },
+    });
+  }
+
+  const evaluated = evaluatePopupAction(observation.popup, {
+    preferredButtons: params.preferredButtons,
+    allowRoutineContinuation: Boolean(params.allowRoutineContinuation),
+  });
+
+  if (evaluated.classification.requiresConfirmation && !userApproved) {
+    return createActionResult({
+      ok: false,
+      actionId: 'handle_app_popup',
+      requestId,
+      status: 'confirmation_required',
+      message: `Popup "${observation.popup.title}" detected in ${observation.popup.ownerApp}: ${evaluated.classification.reason}`,
+      details: {
+        permissionCategory: evaluated.classification.permissionCategory,
+        popup: observation.popup,
+        recommendedButton: evaluated.chosenButton,
+        reason: evaluated.classification.reason,
+      },
+    });
+  }
+
+  if (!evaluated.chosenButton) {
+    return createActionResult({
+      ok: false,
+      actionId: 'handle_app_popup',
+      requestId,
+      status: 'confirmation_required',
+      message: `Popup "${observation.popup.title}" has ambiguous buttons (${observation.popup.buttons.join(', ') || 'none'}). User decision required.`,
+      details: { popup: observation.popup },
+    });
+  }
+
+  const clickRes = await deps.uiAutomation.clickUiControl({
+    ...filter,
+    controlName: evaluated.chosenButton,
+    controlType: 'Button',
+  });
+  if (!clickRes.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'handle_app_popup',
+      requestId,
+      status: 'error',
+      message: `Failed to click "${evaluated.chosenButton}" on popup "${observation.popup.title}": ${clickRes.message}`,
+      details: { popup: observation.popup, clickRes },
+    });
+  }
+
+  const verifyRes = await deps.uiAutomation.readWindowUi(filter, 30);
+  const postObservation = summarizeWindowObservation(verifyRes, params.appName || 'Application');
+  const closed = !postObservation.hasPopup || postObservation.popup?.title !== observation.popup.title;
+
+  return createActionResult({
+    ok: closed,
+    actionId: 'handle_app_popup',
+    requestId,
+    status: closed ? 'executed' : 'error',
+    message: closed
+      ? `Handled routine popup "${observation.popup.title}" by invoking "${evaluated.chosenButton}" and verified dialog closed.`
+      : `Clicked "${evaluated.chosenButton}" on "${observation.popup.title}", but the dialog remained visible.`,
+    details: {
+      popupHandled: true,
+      buttonClicked: evaluated.chosenButton,
+      popup: observation.popup,
+      verifiedClosed: closed,
+      verified: closed,
+    },
+  });
+}
+
+async function handleWaitForAppState({ requestId, params }, deps) {
+  const filter = resolveTargetFilter(params);
+  const uiRes = await deps.uiAutomation.readWindowUi(filter, 60);
+  if (!uiRes.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'wait_for_app_state',
+      requestId,
+      status: 'error',
+      message: uiRes.message || 'Application window is not available during status check.',
+      details: { state: 'not_running', filter },
+    });
+  }
+  const observation = summarizeWindowObservation(uiRes, params.titleContains || params.processName || 'Application');
+  return createActionResult({
+    ok: true,
+    actionId: 'wait_for_app_state',
+    requestId,
+    status: 'executed',
+    message: observation.message,
+    details: {
+      ...observation,
+      verified: true,
+    },
+  });
+}
+
+async function handleInspectWorkspaceProject({ requestId, params }, deps) {
+  const wsCheck = resolveSafeWorkspaceTarget(params.rootId, params.workspaceRelativePath || '', deps);
+  if (!wsCheck.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'inspect_workspace_project',
+      requestId,
+      status: 'error',
+      message: wsCheck.error,
+    });
+  }
+  if (!deps.existsSync(wsCheck.targetPath)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'inspect_workspace_project',
+      requestId,
+      status: 'error',
+      message: `Project path "${params.rootId}/${params.workspaceRelativePath || '.'}" does not exist.`,
+    });
+  }
+
+  const entries = deps.fs.readdirSync(wsCheck.targetPath, { withFileTypes: true });
+  const files = [];
+  const folders = [];
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      folders.push(entry.name);
+    } else if (entry.isFile()) {
+      files.push(entry.name);
+    }
+  }
+
+  let scripts = [];
+  if (files.includes('package.json')) {
+    try {
+      const pkg = JSON.parse(deps.fs.readFileSync(path.join(wsCheck.targetPath, 'package.json'), 'utf8'));
+      scripts = Object.keys(pkg.scripts || {});
+    } catch {
+      // Ignore malformed package.json
+    }
+  }
+
+  const javaFiles = files.filter((f) => f.endsWith('.java'));
+  const jsFiles = files.filter((f) => /\.(?:js|mjs|cjs|jsx)$/.test(f));
+  const pyFiles = files.filter((f) => f.endsWith('.py'));
+
+  return createActionResult({
+    ok: true,
+    actionId: 'inspect_workspace_project',
+    requestId,
+    status: 'executed',
+    message: `Inspected workspace project "${params.rootId}/${params.workspaceRelativePath || '.'}" (${files.length} files, ${folders.length} folders).`,
+    details: {
+      rootId: params.rootId,
+      workspaceRelativePath: params.workspaceRelativePath || '',
+      projectPath: wsCheck.targetPath,
+      files: files.slice(0, 50),
+      folders: folders.slice(0, 30),
+      npmScripts: scripts,
+      javaFiles,
+      jsFiles,
+      pyFiles,
+      verified: true,
+    },
+  });
+}
+
+async function handleRunWorkspaceProgram({ requestId, params }, deps) {
+  const wsCheck = resolveSafeWorkspaceTarget(params.rootId, params.workspaceRelativePath || '', deps);
+  if (!wsCheck.ok || !deps.existsSync(wsCheck.targetPath)) {
+    return createActionResult({
+      ok: false,
+      actionId: 'run_workspace_program',
+      requestId,
+      status: 'error',
+      message: wsCheck.ok
+        ? `Workspace folder "${params.rootId}/${params.workspaceRelativePath || '.'}" does not exist.`
+        : wsCheck.error,
+    });
+  }
+
+  const workspaceDir = wsCheck.targetPath;
+  const execFn = deps.execFile || execFile;
+  let entryFullPath = '';
+  if (params.entryFile) {
+    const fileRelative = params.workspaceRelativePath && !params.entryFile.startsWith(params.workspaceRelativePath)
+      ? `${params.workspaceRelativePath}/${params.entryFile}`
+      : params.entryFile;
+    const entryCheck = resolveSafeWorkspaceTarget(params.rootId, fileRelative, deps);
+    if (!entryCheck.ok || !deps.existsSync(entryCheck.targetPath)) {
+      return createActionResult({
+        ok: false,
+        actionId: 'run_workspace_program',
+        requestId,
+        status: 'error',
+        message: entryCheck.ok ? `Entry file "${fileRelative}" does not exist.` : entryCheck.error,
+      });
+    }
+    entryFullPath = entryCheck.targetPath;
+  }
+
+  const execOpts = { cwd: workspaceDir, timeout: 15000, maxBuffer: 512 * 1024, windowsHide: true };
+  if (params.runner === 'java_run') {
+    const compileRes = await execFilePromise(execFn, 'javac', [entryFullPath], execOpts);
+    if (compileRes.exitCode !== 0) {
+      return createActionResult({
+        ok: false,
+        actionId: 'run_workspace_program',
+        requestId,
+        status: 'error',
+        message: `Java compilation failed (exit ${compileRes.exitCode}): ${(compileRes.stderr || compileRes.errorMessage).trim()}`,
+        details: { phase: 'compile', ...compileRes },
+      });
+    }
+    const className = path.basename(entryFullPath, '.java');
+    const runRes = await execFilePromise(execFn, 'java', ['-cp', path.dirname(entryFullPath), className], execOpts);
+    return createActionResult({
+      ok: runRes.exitCode === 0,
+      actionId: 'run_workspace_program',
+      requestId,
+      status: runRes.exitCode === 0 ? 'executed' : 'error',
+      message:
+        runRes.exitCode === 0
+          ? `Compiled and ran ${className}.java successfully.\nOutput:\n${(runRes.stdout || '(no stdout)').trim()}`
+          : `Java execution failed (exit ${runRes.exitCode}): ${(runRes.stderr || runRes.errorMessage).trim()}`,
+      details: { phase: 'run', className, ...runRes, verified: runRes.exitCode === 0 },
+    });
+  }
+
+  if (params.runner === 'node_run') {
+    const nodeBin = resolveNodeExecutable(deps.existsSync);
+    const runRes = await execFilePromise(execFn, nodeBin, [entryFullPath], execOpts);
+    return createActionResult({
+      ok: runRes.exitCode === 0,
+      actionId: 'run_workspace_program',
+      requestId,
+      status: runRes.exitCode === 0 ? 'executed' : 'error',
+      message:
+        runRes.exitCode === 0
+          ? `Ran ${path.basename(entryFullPath)} with Node.\nOutput:\n${(runRes.stdout || '(no stdout)').trim()}`
+          : `Node execution failed (exit ${runRes.exitCode}): ${(runRes.stderr || runRes.errorMessage).trim()}`,
+      details: { ...runRes, verified: runRes.exitCode === 0 },
+    });
+  }
+
+  if (params.runner === 'python_run') {
+    const runRes = await execFilePromise(execFn, 'python', [entryFullPath], execOpts);
+    return createActionResult({
+      ok: runRes.exitCode === 0,
+      actionId: 'run_workspace_program',
+      requestId,
+      status: runRes.exitCode === 0 ? 'executed' : 'error',
+      message:
+        runRes.exitCode === 0
+          ? `Ran ${path.basename(entryFullPath)} with Python.\nOutput:\n${(runRes.stdout || '(no stdout)').trim()}`
+          : `Python execution failed (exit ${runRes.exitCode}): ${(runRes.stderr || runRes.errorMessage).trim()}`,
+      details: { ...runRes, verified: runRes.exitCode === 0 },
+    });
+  }
+
+  // npm_test | npm_lint | npm_build via npm-cli.js directly with node (shell: false)
+  const npmScriptMap = {
+    npm_test: ['test'],
+    npm_lint: ['run', 'lint'],
+    npm_build: ['run', 'build'],
+  };
+  const npmCli = path.join(
+    process.env.ProgramFiles || 'C:\\Program Files',
+    'nodejs',
+    'node_modules',
+    'npm',
+    'bin',
+    'npm-cli.js',
+  );
+  const nodeBin = resolveNodeExecutable(deps.existsSync);
+  const args = deps.existsSync(npmCli)
+    ? [npmCli, ...npmScriptMap[params.runner]]
+    : npmScriptMap[params.runner];
+  const bin = deps.existsSync(npmCli) ? nodeBin : 'npm';
+  const runRes = await execFilePromise(execFn, bin, args, execOpts);
+  return createActionResult({
+    ok: runRes.exitCode === 0,
+    actionId: 'run_workspace_program',
+    requestId,
+    status: runRes.exitCode === 0 ? 'executed' : 'error',
+    message:
+      runRes.exitCode === 0
+        ? `Completed "${params.runner}" in ${params.workspaceRelativePath || '.'}.\n${(runRes.stdout || '').trim().slice(-400)}`
+        : `"${params.runner}" reported failures (exit ${runRes.exitCode}):\n${(runRes.stderr || runRes.stdout || runRes.errorMessage).trim().slice(-600)}`,
+    details: { runner: params.runner, ...runRes, verified: runRes.exitCode === 0 },
+  });
+}
+
 const ACTION_HANDLERS = {
   open_app: handleOpenApp,
   open_app_or_web: handleOpenAppOrWeb,
@@ -1031,6 +1577,15 @@ const ACTION_HANDLERS = {
   auth_action: handleAuthAction,
   initiate_payment: handleInitiatePayment,
   delete_file: handleDeleteFile,
+  detect_app_window: handleDetectAppWindow,
+  read_window_ui: handleReadWindowUi,
+  capture_window_screenshot: handleCaptureWindowScreenshot,
+  click_ui_control: handleClickUiControl,
+  type_ui_text: handleTypeUiText,
+  handle_app_popup: handleAppPopupAction,
+  wait_for_app_state: handleWaitForAppState,
+  inspect_workspace_project: handleInspectWorkspaceProject,
+  run_workspace_program: handleRunWorkspaceProgram,
 };
 
 function isPermissionGrantedForAction(contract, classification, permissionPolicy, userApproved) {
@@ -1119,6 +1674,8 @@ async function executeDeviceAction(rawRequest, overrides = {}) {
     app: overrides.app,
     shell: overrides.shell,
     fs: overrides.fs || fs,
+    execFile: overrides.execFile || execFile,
+    uiAutomation: overrides.uiAutomation || createUiAutomationClient(),
     resolveAppExecutable: overrides.resolveAppExecutable || resolveAppExecutable,
     resolveAppOrWebTarget: overrides.resolveAppOrWebTarget || resolveAppOrWebTarget,
     spawnApp: overrides.spawnApp || defaultSpawnApp,

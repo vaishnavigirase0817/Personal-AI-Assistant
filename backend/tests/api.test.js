@@ -606,4 +606,68 @@ describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
     assert.equal(body?.ok, false);
     assert.equal(body?.error?.code, 'FIRESTORE_DATABASE_NOT_CREATED');
   });
+
+  it('persists long-running tasks with strict user isolation, secret blocking, and planner status check', async () => {
+    const createTask = await request('POST', '/tasks', {
+      token: 'token-user-a',
+      body: {
+        taskId: 'task-antigravity-1',
+        instruction: 'In Antigravity, check progress and continue routine popups',
+        goalSummary: 'Monitor Antigravity task',
+        sourceMode: 'chat',
+        targetApp: 'Antigravity IDE',
+        lifecycleState: 'waiting_for_application',
+        currentStepLabel: 'Monitor Antigravity IDE task progress',
+        totalSteps: 5,
+        completedSteps: 3,
+        retryCount: 0,
+        statusMessage: 'Waiting for application cycle 1/6',
+        steps: [
+          {
+            stepId: 'step-1',
+            actionId: 'detect_app_window',
+            label: 'Detect running Antigravity IDE window',
+            status: 'executed',
+            attempts: 1,
+            resultMessage: 'Detected window',
+          },
+        ],
+      },
+    });
+    assert.equal(createTask.status, 201);
+    assert.equal(createTask.body.task.id, 'task-antigravity-1');
+    assert.equal(createTask.body.task.lifecycleState, 'waiting_for_application');
+
+    // User B cannot see, update, or delete User A's task
+    const listB = await request('GET', '/tasks', { token: 'token-user-b' });
+    assert.equal(listB.status, 200);
+    assert.equal(listB.body.tasks.length, 0);
+
+    const patchB = await request('PATCH', '/tasks/task-antigravity-1', {
+      token: 'token-user-b',
+      body: { lifecycleState: 'cancelled' },
+    });
+    assert.equal(patchB.status, 404);
+
+    // User A can update lifecycle state cleanly
+    const patchA = await request('PATCH', '/tasks/task-antigravity-1', {
+      token: 'token-user-a',
+      body: { lifecycleState: 'completed', completedSteps: 5 },
+    });
+    assert.equal(patchA.status, 200);
+    assert.equal(patchA.body.task.lifecycleState, 'completed');
+
+    // Planner status reports local fallback cleanly when GEMINI_API_KEY is unset
+    const plannerStatus = await request('GET', '/planner/status', { token: 'token-user-a' });
+    assert.equal(plannerStatus.status, 200);
+    assert.equal(plannerStatus.body.ok, true);
+    assert.equal(typeof plannerStatus.body.aiConfigured, 'boolean');
+
+    const plannerFallback = await request('POST', '/planner/plan', {
+      token: 'token-user-a',
+      body: { instruction: 'Open Antigravity and monitor progress' },
+    });
+    assert.equal(plannerFallback.status, 200);
+    assert.equal(plannerFallback.body.ok, true);
+  });
 });
