@@ -209,6 +209,16 @@ const nativeVoiceManager = createNativeVoiceManager({
       mainWindow.webContents.send('assistant:voice-phase', { phase });
     }
   },
+  onInterim: (text) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('assistant:voice-interim', { text });
+    }
+  },
+  onAudioLevel: (level) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('assistant:voice-audio', { level });
+    }
+  },
 });
 
 const actionStatusLog = [];

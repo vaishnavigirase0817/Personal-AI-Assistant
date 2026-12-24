@@ -1,6 +1,7 @@
 import actionContractsData from '../../../../shared/actionContracts.json' with { type: 'json' };
 import { extractExplicitFileName, generateCodeSpec } from './codeGenerator.js';
 import {
+  buildDeletionGoalPlan,
   buildGoalAwarePlan,
   buildGoalMetadata,
   diagnoseCapabilityGap,
@@ -476,7 +477,16 @@ function buildSingleExecutionPlan(rawInput) {
     };
   }
 
-  // Category D: Sensitive file deletion (always requires confirmation)
+  // Category D: Safe folder & file deletion (inspect -> target-bound confirmation -> Recycle Bin / confirmed permanent)
+  const deletionPlan = buildDeletionGoalPlan(text, {
+    createStep,
+    detectWorkspaceRoot,
+  });
+  if (deletionPlan) {
+    return deletionPlan;
+  }
+
+  // Category D fallback: Legacy relative file deletion
   const deleteMatch = text.match(
     /(?:delete|remove)\s+(?:the\s+)?(?:file\s+)?["']?([A-Za-z0-9_./\\ -]+\.[A-Za-z0-9]{1,8})["']?(?:\s+(?:from|in)\s+(documents|desktop|downloads))?/i,
   );
@@ -887,7 +897,7 @@ export function buildExecutionPlan(rawInput) {
   // Preserve single cohesive multi-step workflows (coding, search, payments, folder+filter)
   const lowerWithoutAppCode = lower.replace(/\b(?:visual\s+studio\s+code|vs\s*code)\b/g, ' ');
   const isCohesiveSingleWorkflow =
-    /\b(?:program|code|script|file|class|function|pay|send\s+money|transfer|search|list|show|filter|files?|pdfs?|write|generate|antigravity|popup|pop-up|dialog|continue|finished|complete|running|crashes?|crashing|build\s+errors?|inspect\s+.*project|run\s+it)\b/i.test(
+    /\b(?:program|code|script|file|class|function|pay|send\s+money|transfer|search|list|show|filter|files?|pdfs?|write|generate|antigravity|popup|pop-up|dialog|continue|finished|complete|running|crashes?|crashing|build\s+errors?|inspect\s+.*project|run\s+it|delete|remove|trash|recycle\s*bin|permanently)\b/i.test(
       lowerWithoutAppCode,
     );
 

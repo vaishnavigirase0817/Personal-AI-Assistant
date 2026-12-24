@@ -1,5 +1,6 @@
 param(
-  [string]$Locale = "en-US"
+  [string]$Locale = "en-US",
+  [string]$WaveFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -17,111 +18,264 @@ function Write-ResultJson {
     [string]$Status,
     [string]$Transcript,
     [string]$ErrorCode,
-    [string]$Message
+    [string]$Message,
+    [int]$MaxAudioLevel = 0
   )
   Write-EventJson @{
-    type       = "result"
-    ok         = $Ok
-    status     = $Status
-    transcript = $Transcript
-    errorCode  = $ErrorCode
-    message    = $Message
+    type          = "result"
+    ok            = $Ok
+    status        = $Status
+    transcript    = $Transcript
+    errorCode     = $ErrorCode
+    message       = $Message
+    maxAudioLevel = $MaxAudioLevel
   }
 }
 
+function Build-AstrixGrammars {
+  $list = New-Object System.Collections.ArrayList
+
+  $wakeChoices = New-Object System.Speech.Recognition.Choices @("Astrix", "Hey Astrix")
+  $openVerbs = New-Object System.Speech.Recognition.Choices @("open", "launch", "start", "show")
+  $targets = New-Object System.Speech.Recognition.Choices @(
+    "Chrome", "Google Chrome", "Instagram", "WhatsApp", "ChatGPT",
+    "VS Code", "Visual Studio Code", "Antigravity", "Antigravity IDE",
+    "Notepad", "Calculator", "Paint", "Edge", "Microsoft Edge", "File Explorer",
+    "Downloads", "Downloads folder", "Desktop", "Desktop folder",
+    "Documents", "Documents folder", "Pictures", "Music", "Videos",
+    "YouTube", "GitHub", "Gmail", "Google",
+    "PhonePe", "Google Pay", "Paytm"
+  )
+
+  $gOpen = New-Object System.Speech.Recognition.GrammarBuilder
+  $gOpen.Append($openVerbs)
+  $gOpen.Append($targets)
+  $gOpenObj = New-Object System.Speech.Recognition.Grammar($gOpen)
+  $gOpenObj.Weight = 0.85
+  $null = $list.Add($gOpenObj)
+
+  $gWakeOpen = New-Object System.Speech.Recognition.GrammarBuilder
+  $gWakeOpen.Append($wakeChoices)
+  $gWakeOpen.Append($openVerbs)
+  $gWakeOpen.Append($targets)
+  $gWakeOpenObj = New-Object System.Speech.Recognition.Grammar($gWakeOpen)
+  $gWakeOpenObj.Weight = 0.85
+  $null = $list.Add($gWakeOpenObj)
+
+  $patterns = @(
+    @("create a folder named", "on Desktop"),
+    @("create a folder named", "on my Desktop"),
+    @("create a folder named", "in Documents"),
+    @("create a folder named", "in Downloads"),
+    @("create folder named", "on Desktop"),
+    @("make a folder named", "on Desktop"),
+    @("delete the folder named", "on Desktop"),
+    @("delete the folder named", "from Desktop"),
+    @("delete folder", "on Desktop"),
+    @("move the folder named", "to the Recycle Bin"),
+    @("delete the file named", ""),
+    @("search for", ""),
+    @("search Google for", ""),
+    @("open Chrome and search for", ""),
+    @("open VS Code and write a", "program"),
+    @("open VS Code and create a", "program"),
+    @("open VS Code and open my Desktop folder", ""),
+    @("open Antigravity and check whether its current task has finished", ""),
+    @("in Antigravity continue the task", ""),
+    @("continue the task", ""),
+    @("pause task", ""),
+    @("resume task", ""),
+    @("cancel task", "")
+  )
+
+  foreach ($p in $patterns) {
+    $prefix = $p[0]
+    $suffix = $p[1]
+    foreach ($withWake in @($false, $true)) {
+      $gb = New-Object System.Speech.Recognition.GrammarBuilder
+      if ($withWake) { $gb.Append($wakeChoices) }
+      $gb.Append($prefix)
+      if ($prefix -in @("create a folder named", "create folder named", "make a folder named", "delete the folder named", "delete folder", "move the folder named", "delete the file named", "search for", "search Google for", "open Chrome and search for", "open VS Code and write a", "open VS Code and create a")) {
+        $gb.AppendDictation()
+      }
+      if ($suffix) {
+        $gb.Append($suffix)
+      }
+      $gObj = New-Object System.Speech.Recognition.Grammar($gb)
+      $gObj.Weight = 0.8
+      $null = $list.Add($gObj)
+    }
+  }
+
+  $dict = New-Object System.Speech.Recognition.DictationGrammar
+  $dict.Weight = 0.45
+  $null = $list.Add($dict)
+  return $list
+}
+
 try {
-  Add-Type -AssemblyName System.Runtime.WindowsRuntime
-  $null = [Windows.Media.SpeechRecognition.SpeechRecognizer, Windows.Media.SpeechRecognition, ContentType=WindowsRuntime]
-  $null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+  Add-Type -AssemblyName System.Speech
 
-  $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
-    $_.Name -eq 'AsTask' -and
-    $_.GetParameters().Count -eq 1 -and
-    $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
-  })[0]
-
-  function Start-WinRtTask {
-    param($WinRtOp, [Type]$ResultType)
-    return $asTaskGeneric.MakeGenericMethod($ResultType).Invoke($null, @($WinRtOp))
+  $installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
+  if (-not $installed -or $installed.Count -eq 0) {
+    Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "service-not-allowed" -Message "No Windows Speech Recognition language packs are installed on this PC."
+    exit 0
   }
 
-  function Await-WinRtOp {
-    param($WinRtOp, [Type]$ResultType)
-    $netTask = Start-WinRtTask -WinRtOp $WinRtOp -ResultType $ResultType
-    $netTask.Wait(-1) | Out-Null
-    return $netTask.Result
+  $chosenRec = $null
+  if ($Locale) {
+    $chosenRec = $installed | Where-Object { $_.Culture.Name -ieq $Locale } | Select-Object -First 1
+  }
+  if (-not $chosenRec) {
+    $chosenRec = $installed | Where-Object { $_.Culture.TwoLetterISOLanguageName -ieq "en" } | Select-Object -First 1
+  }
+  if (-not $chosenRec) {
+    $chosenRec = $installed | Select-Object -First 1
   }
 
-  $supportedTags = [Windows.Media.SpeechRecognition.SpeechRecognizer]::SupportedGrammarLanguages | ForEach-Object { $_.LanguageTag }
-  $recognizer = $null
-  if ($Locale -and ($supportedTags -contains $Locale)) {
-    $langObj = [Windows.Globalization.Language]::new($Locale)
-    $recognizer = [Windows.Media.SpeechRecognition.SpeechRecognizer]::new($langObj)
-  } else {
-    $recognizer = [Windows.Media.SpeechRecognition.SpeechRecognizer]::new()
-  }
+  $recognizer = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosenRec.Culture)
+  $subs = New-Object System.Collections.ArrayList
 
   try {
-    $recognizer.Timeouts.InitialSilenceTimeout = [TimeSpan]::FromSeconds(10)
-    $recognizer.Timeouts.EndSilenceTimeout = [TimeSpan]::FromSeconds(1.5)
-    $recognizer.Timeouts.BabbleTimeout = [TimeSpan]::Zero
-
-    $compileRes = Await-WinRtOp ($recognizer.CompileConstraintsAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionCompilationResult])
-    if ($compileRes.Status.ToString() -ne 'Success') {
-      Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "compile_failed" -Message ("Windows speech constraints failed to compile: " + $compileRes.Status.ToString())
-      exit 0
+    foreach ($grammar in (Build-AstrixGrammars)) {
+      $recognizer.LoadGrammar($grammar)
     }
 
-    $lastPhase = "listening"
-    Write-EventJson @{ type = "phase"; phase = "listening" }
-    $recTask = Start-WinRtTask -WinRtOp ($recognizer.RecognizeAsync()) ([Windows.Media.SpeechRecognition.SpeechRecognitionResult])
-    while (-not $recTask.Wait(80)) {
+    $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(10)
+    $recognizer.BabbleTimeout = [TimeSpan]::FromSeconds(12)
+    $recognizer.EndSilenceTimeout = [TimeSpan]::FromSeconds(1.0)
+    $recognizer.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromSeconds(1.4)
+
+    if ($WaveFile) {
+      if (-not (Test-Path $WaveFile)) {
+        Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "audio-capture" -Message "Test audio file was not found."
+        exit 0
+      }
+      $recognizer.SetInputToWaveFile($WaveFile)
+    } else {
       try {
-        $curState = $recognizer.State.ToString()
-        if ($curState -eq 'Processing' -and $lastPhase -ne 'processing') {
-          $lastPhase = 'processing'
-          Write-EventJson @{ type = "phase"; phase = "processing" }
-        }
+        $recognizer.SetInputToDefaultAudioDevice()
       } catch {
-        # Ignore transient state reads if recognizer is completing.
+        Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "audio-capture" -Message "No active default microphone device was found. Check Windows Sound input settings."
+        exit 0
       }
     }
-    $recRes = $recTask.Result
-    $recStatus = $recRes.Status.ToString()
-    $text = if ($recRes.Text) { $recRes.Text.Trim() } else { "" }
 
-    if ($recStatus -eq 'Success' -and $text) {
-      Write-ResultJson -Ok $true -Status "recognized" -Transcript $text -ErrorCode "" -Message "Speech recognized."
-    } elseif (
-      $recStatus -eq 'TimeoutExceeded' -or
-      $recStatus -eq 'Unknown' -or
-      $recStatus -eq 'UserCanceled' -or
-      ($recStatus -eq 'Success' -and -not $text)
-    ) {
-      Write-ResultJson -Ok $false -Status "no_speech" -Transcript "" -ErrorCode "no-speech" -Message "No clear speech was detected. Tap Start Listening and speak clearly into your microphone."
-    } elseif ($recStatus -eq 'MicrophoneUnavailable') {
-      Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "audio-capture" -Message "No working microphone input device was available."
-    } elseif ($recStatus -eq 'NetworkFailure') {
-      Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "network" -Message "Windows speech service could not reach the recognition server. Check your internet connection or switch to typed Command mode."
+    $state = [hashtable]::Synchronized(@{
+      Completed      = $false
+      FinalText      = ""
+      BestHypothesis = ""
+      MaxAudioLevel  = 0
+      AudioSamples   = 0
+      SpeechDetected = $false
+      Rejected       = $false
+      ErrorMessage   = ""
+      LastLevelSent  = -1
+      LastSentTicks  = [int64]0
+    })
+    $queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+
+    $s1 = Register-ObjectEvent -InputObject $recognizer -EventName AudioLevelUpdated -MessageData @{ State = $state; Queue = $queue } -Action {
+      $st = $Event.MessageData.State
+      $q = $Event.MessageData.Queue
+      $lvl = [int]$EventArgs.AudioLevel
+      $st.AudioSamples = $st.AudioSamples + 1
+      if ($lvl -gt $st.MaxAudioLevel) { $st.MaxAudioLevel = $lvl }
+      $nowTicks = [DateTime]::UtcNow.Ticks
+      if (($nowTicks - $st.LastSentTicks) -gt 2000000 -and $lvl -ne $st.LastLevelSent) {
+        $st.LastLevelSent = $lvl
+        $st.LastSentTicks = $nowTicks
+        $q.Enqueue((@{ type = "audio"; level = $lvl } | ConvertTo-Json -Compress))
+      }
+    }
+    $null = $subs.Add($s1)
+
+    $s2 = Register-ObjectEvent -InputObject $recognizer -EventName SpeechDetected -MessageData @{ State = $state; Queue = $queue } -Action {
+      $Event.MessageData.State.SpeechDetected = $true
+    }
+    $null = $subs.Add($s2)
+
+    $s3 = Register-ObjectEvent -InputObject $recognizer -EventName SpeechHypothesized -MessageData @{ State = $state; Queue = $queue } -Action {
+      $t = if ($EventArgs.Result -and $EventArgs.Result.Text) { $EventArgs.Result.Text.Trim() } else { "" }
+      if ($t) {
+        $Event.MessageData.State.BestHypothesis = $t
+        $Event.MessageData.Queue.Enqueue((@{ type = "interim"; text = $t } | ConvertTo-Json -Compress))
+      }
+    }
+    $null = $subs.Add($s3)
+
+    $s4 = Register-ObjectEvent -InputObject $recognizer -EventName SpeechRecognized -MessageData @{ State = $state; Queue = $queue } -Action {
+      $t = if ($EventArgs.Result -and $EventArgs.Result.Text) { $EventArgs.Result.Text.Trim() } else { "" }
+      if ($t) {
+        $Event.MessageData.State.FinalText = $t
+        $Event.MessageData.Queue.Enqueue((@{ type = "phase"; phase = "processing" } | ConvertTo-Json -Compress))
+      }
+    }
+    $null = $subs.Add($s4)
+
+    $s5 = Register-ObjectEvent -InputObject $recognizer -EventName SpeechRecognitionRejected -MessageData @{ State = $state } -Action {
+      $Event.MessageData.State.Rejected = $true
+    }
+    $null = $subs.Add($s5)
+
+    $s6 = Register-ObjectEvent -InputObject $recognizer -EventName RecognizeCompleted -MessageData @{ State = $state } -Action {
+      if ($EventArgs.Error) {
+        $Event.MessageData.State.ErrorMessage = $EventArgs.Error.Message
+      }
+      $Event.MessageData.State.Completed = $true
+    }
+    $null = $subs.Add($s6)
+
+    Write-EventJson @{ type = "phase"; phase = "listening" }
+    $recognizer.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Single)
+
+    $deadline = [DateTime]::UtcNow.AddSeconds(22)
+    while (-not $state.Completed -and [DateTime]::UtcNow -lt $deadline) {
+      Start-Sleep -Milliseconds 60
+      $line = $null
+      while ($queue.TryDequeue([ref]$line)) {
+        Write-Output $line
+        [Console]::Out.Flush()
+      }
+    }
+
+    if (-not $state.Completed) {
+      $recognizer.RecognizeAsyncCancel()
+      Start-Sleep -Milliseconds 150
+    }
+
+    $remLine = $null
+    while ($queue.TryDequeue([ref]$remLine)) {
+      Write-Output $remLine
+      [Console]::Out.Flush()
+    }
+
+    $finalText = if ($state.FinalText) { $state.FinalText.Trim() } else { "" }
+    $maxLvl = [int]$state.MaxAudioLevel
+
+    if ($finalText) {
+      Write-ResultJson -Ok $true -Status "recognized" -Transcript $finalText -ErrorCode "" -Message "Speech recognized." -MaxAudioLevel $maxLvl
+    } elseif ($state.ErrorMessage) {
+      Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "audio-capture" -Message ("Windows Speech error: " + $state.ErrorMessage) -MaxAudioLevel $maxLvl
+    } elseif (-not $WaveFile -and $state.AudioSamples -gt 5 -and $maxLvl -eq 0) {
+      Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "audio-capture" -Message "Your microphone input level stayed at 0. Check whether your mic is muted or select your active microphone in Windows Sound Settings." -MaxAudioLevel 0
     } else {
-      Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode ("winrt_" + $recStatus.ToLowerInvariant()) -Message ("Speech recognition ended with status: " + $recStatus)
+      Write-ResultJson -Ok $false -Status "no_speech" -Transcript "" -ErrorCode "no-speech" -Message "Could not detect a clear command. Speak clearly into your microphone and try again." -MaxAudioLevel $maxLvl
     }
   } finally {
+    foreach ($sub in $subs) {
+      if ($sub) {
+        Unregister-Event -SourceIdentifier $sub.Name -ErrorAction SilentlyContinue
+        Remove-Job -Id $sub.Id -Force -ErrorAction SilentlyContinue
+      }
+    }
     $recognizer.Dispose()
   }
 } catch {
-  $inner = $_.Exception
-  while ($inner.InnerException) {
-    $inner = $inner.InnerException
-  }
-  $hres = ('0x{0:X8}' -f $inner.HResult)
-  if ($hres -eq '0x80045509') {
-    Write-ResultJson -Ok $false -Status "privacy_required" -Transcript "" -ErrorCode "speech-privacy-required" -Message "Windows Online Speech Recognition permission is turned off. Open Windows Speech Settings, enable 'Online speech recognition', and tap Start Listening again."
-  } elseif ($hres -eq '0x80070005' -or $hres -eq '0x80045502') {
+  $msg = $_.Exception.Message
+  if ($msg -match 'Access is denied|0x80070005') {
     Write-ResultJson -Ok $false -Status "denied" -Transcript "" -ErrorCode "not-allowed" -Message "Microphone permission was denied in Windows settings. Allow desktop apps to access your microphone."
-  } elseif ($hres -eq '0x80045508' -or $hres -eq '0x80045512') {
-    Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "audio-capture" -Message "No working microphone audio device was found."
   } else {
-    Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode ("hresult_" + $hres) -Message ("Windows speech recognition failed (" + $hres + "): " + $inner.Message)
+    Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "sapi_error" -Message ("Windows speech recognition failed: " + $msg)
   }
 }

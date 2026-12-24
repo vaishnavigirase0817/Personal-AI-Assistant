@@ -267,6 +267,52 @@ export async function runOrchestratedPlan({
       status: nextStatus,
       result: finalResult,
     };
+
+    // Bind verified target details from inspect_delete_target directly into dependent delete_path step
+    if (
+      step.actionId === 'inspect_delete_target' &&
+      finalResult?.ok &&
+      finalResult?.details?.binding
+    ) {
+      const d = finalResult.details;
+      const binding = d.binding;
+      workingPlan.steps = workingPlan.steps.map((candidate) => {
+        if (
+          candidate.actionId === 'delete_path' &&
+          candidate.status === 'pending' &&
+          (candidate.dependsOn || []).includes(step.stepId)
+        ) {
+          return {
+            ...candidate,
+            targetDisplay: d.targetPath,
+            params: {
+              ...candidate.params,
+              targetPath: binding.targetPath,
+              confirmedTargetPath: binding.confirmedTargetPath,
+              confirmedTargetType: binding.confirmedTargetType,
+              confirmedMethod: binding.confirmedMethod,
+              approvalToken: binding.approvalToken,
+            },
+            deletionPreview: {
+              operation: d.targetType === 'folder' ? 'Delete folder' : 'Delete file',
+              exactTarget: d.targetPath,
+              targetType: d.targetType === 'folder' ? 'Folder' : 'File',
+              deletionMethod:
+                d.method === 'permanent'
+                  ? 'Permanent deletion (cannot normally be restored)'
+                  : 'Move to Recycle Bin',
+              impact: d.impactSummary,
+              hasNestedContents: d.targetType === 'folder' && !d.empty,
+              isOneDrive: Boolean(d.isOneDrive),
+              oneDriveNote: d.oneDriveNote || '',
+              isPermanent: d.method === 'permanent',
+            },
+          };
+        }
+        return candidate;
+      });
+    }
+
     emitUpdate(TASK_LIFECYCLE_STATES.RUNNING, { currentStepLabel: step.label });
   }
 

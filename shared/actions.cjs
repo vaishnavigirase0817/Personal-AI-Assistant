@@ -923,6 +923,125 @@ function validateRunWorkspaceProgram(params) {
   };
 }
 
+function validateExplicitWindowsAbsolutePath(rawPath) {
+  if (typeof rawPath !== 'string' || !rawPath.trim()) {
+    return { valid: false, error: 'Absolute targetPath must be a non-empty string.' };
+  }
+  if (hasControlChars(rawPath) || containsSensitiveSecret(rawPath)) {
+    return { valid: false, error: 'Target path contains unsafe control characters or secrets.' };
+  }
+  const trimmed = rawPath.trim().replace(/^["']|["']$/g, '').trim();
+  if (trimmed.length > 260) {
+    return { valid: false, error: 'Target path exceeds 260 character limit.' };
+  }
+  if (trimmed.startsWith('\\\\') || trimmed.startsWith('//')) {
+    return { valid: false, error: 'UNC network and device namespace paths are not allowed.' };
+  }
+  const normalizedSlash = trimmed.replace(/\//g, '\\');
+  const driveMatch = normalizedSlash.match(/^([A-Za-z]):\\(.*)$/);
+  if (!driveMatch || !driveMatch[2]) {
+    return {
+      valid: false,
+      error: 'Absolute path must specify a full target below a drive root (drive roots cannot be deleted).',
+    };
+  }
+  const driveLetter = driveMatch[1].toUpperCase();
+  const rest = driveMatch[2].replace(/\\+$/, '');
+  if (!rest) {
+    return { valid: false, error: 'Drive roots cannot be deleted.' };
+  }
+  const segments = rest.split('\\');
+  for (const seg of segments) {
+    if (!seg || seg === '.' || seg === '..') {
+      return { valid: false, error: 'Path traversal or empty path segments are not allowed.' };
+    }
+    if (INVALID_WINDOWS_CHARS.test(seg) || seg.includes(':')) {
+      return { valid: false, error: `Invalid Windows character in path segment "${seg}".` };
+    }
+    if (seg.endsWith('.') || seg.endsWith(' ')) {
+      return { valid: false, error: `Invalid trailing dot or space in "${seg}".` };
+    }
+    const baseName = seg.split('.')[0].toUpperCase();
+    if (RESERVED_WINDOWS_NAMES.has(baseName)) {
+      return { valid: false, error: `Reserved Windows device name "${seg}" is not allowed.` };
+    }
+  }
+  return { valid: true, targetPath: `${driveLetter}:\\${segments.join('\\')}` };
+}
+
+function validateDeleteTargetSpec(params, allowedExtraKeys = []) {
+  const allowedMethod = ACTION_CONTRACTS.delete_path.allowedMethods;
+  const allowedTypes = ACTION_CONTRACTS.delete_path.allowedTargetTypes;
+  const method =
+    typeof params.method === 'string' && params.method.trim()
+      ? params.method.trim().toLowerCase()
+      : 'recycle_bin';
+  if (!allowedMethod.includes(method)) {
+    return { valid: false, error: `Unsupported deletion method "${method}".` };
+  }
+
+  const expectedType =
+    typeof params.expectedType === 'string' && params.expectedType.trim()
+      ? params.expectedType.trim().toLowerCase()
+      : 'auto';
+  if (!allowedTypes.includes(expectedType)) {
+    return { valid: false, error: `Unsupported expectedType "${expectedType}".` };
+  }
+
+  const hasAbs = params.targetPath !== undefined && params.targetPath !== '';
+  const hasRoot = params.rootId !== undefined || params.relativePath !== undefined;
+
+  if (!hasAbs && !hasRoot) {
+    return { valid: false, error: 'Deletion action requires targetPath or rootId + relativePath.' };
+  }
+  if (hasAbs && hasRoot && (params.rootId || params.relativePath)) {
+    return { valid: false, error: 'Specify either targetPath or rootId + relativePath, not both.' };
+  }
+
+  const normalized = { expectedType, method };
+  if (hasAbs) {
+    const absCheck = validateExplicitWindowsAbsolutePath(params.targetPath);
+    if (!absCheck.valid) return absCheck;
+    normalized.targetPath = absCheck.targetPath;
+  } else {
+    const rootCheck = validateWorkspaceRootId(params.rootId);
+    if (!rootCheck.valid) return rootCheck;
+    const relCheck = validateWorkspaceRelativePath(params.relativePath);
+    if (!relCheck.valid) return relCheck;
+    normalized.rootId = rootCheck.rootId;
+    normalized.relativePath = relCheck.relativePath;
+  }
+
+  for (const key of allowedExtraKeys) {
+    if (params[key] !== undefined && params[key] !== '') {
+      if (typeof params[key] !== 'string' || hasControlChars(params[key]) || params[key].length > 300) {
+        return { valid: false, error: `Invalid "${key}" confirmation binding field.` };
+      }
+      normalized[key] = params[key].trim();
+    }
+  }
+  return { valid: true, params: normalized };
+}
+
+function validateInspectDeleteTarget(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.inspect_delete_target.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for inspect_delete_target.' };
+  }
+  return validateDeleteTargetSpec(params);
+}
+
+function validateDeletePath(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.delete_path.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for delete_path.' };
+  }
+  return validateDeleteTargetSpec(params, [
+    'confirmedTargetPath',
+    'confirmedTargetType',
+    'confirmedMethod',
+    'approvalToken',
+  ]);
+}
+
 const VALIDATORS = {
   open_app: validateOpenApp,
   open_app_or_web: validateOpenAppOrWeb,
@@ -947,6 +1066,8 @@ const VALIDATORS = {
   wait_for_app_state: validateWaitForAppState,
   inspect_workspace_project: validateInspectWorkspaceProject,
   run_workspace_program: validateRunWorkspaceProgram,
+  inspect_delete_target: validateInspectDeleteTarget,
+  delete_path: validateDeletePath,
 };
 
 /**
@@ -1117,6 +1238,24 @@ function classifyActionRisk(validatedRequest) {
     };
   }
 
+  if (actionId === 'delete_path') {
+    const targetDisplay = params.targetPath || `${params.rootId}/${params.relativePath}`;
+    const methodLabel =
+      params.method === 'permanent' ? 'Permanent deletion' : 'Move to Recycle Bin';
+    return {
+      ...base,
+      permissionCategory: 'high_impact',
+      settingsGroup: 'sensitive',
+      riskLevel: 'high',
+      requiresConfirmation: true,
+      targetSummary: `${methodLabel}: ${targetDisplay}`,
+      classificationReason:
+        params.method === 'permanent'
+          ? 'Permanent deletion skips the Recycle Bin and cannot normally be restored. Explicit approval is mandatory.'
+          : 'Deleting files or folders always requires explicit target-bound confirmation before execution.',
+    };
+  }
+
   return base;
 }
 
@@ -1175,5 +1314,6 @@ module.exports = {
   createActionResult,
   redactSensitiveSecrets,
   validateActionRequest,
+  validateExplicitWindowsAbsolutePath,
   validateWorkspaceRelativePath,
 };

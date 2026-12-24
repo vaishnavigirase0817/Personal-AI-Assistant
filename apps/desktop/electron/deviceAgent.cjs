@@ -1,4 +1,6 @@
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { resolveSharedFile } = require('./sharedLoader.cjs');
@@ -1562,6 +1564,543 @@ async function handleRunWorkspaceProgram({ requestId, params }, deps) {
   });
 }
 
+function computeDeleteApprovalToken(targetPath, targetType, method) {
+  return crypto
+    .createHash('sha256')
+    .update(`delete_path|${String(targetPath).toLowerCase()}|${targetType}|${method}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+function getProtectedDeletePolicy(deps) {
+  const systemDrive = (process.env.SystemDrive || 'C:').replace(/\\+$/, '');
+  const systemRoot = path.resolve(process.env.SystemRoot || `${systemDrive}\\Windows`);
+  const programFiles = path.resolve(process.env.ProgramFiles || `${systemDrive}\\Program Files`);
+  const programFilesX86 = path.resolve(
+    process.env['ProgramFiles(x86)'] || `${systemDrive}\\Program Files (x86)`,
+  );
+  const programData = path.resolve(process.env.ProgramData || `${systemDrive}\\ProgramData`);
+  const homeDir = path.resolve(deps.osHomedir ? deps.osHomedir() : os.homedir());
+  const usersDir = path.dirname(homeDir);
+  const astrixRepoRoot = path.resolve(__dirname, '..', '..', '..');
+
+  const blockedSubtrees = [
+    systemRoot,
+    programFiles,
+    programFilesX86,
+    programData,
+    path.resolve(`${systemDrive}\\Recovery`),
+    path.resolve(`${systemDrive}\\System Volume Information`),
+    path.resolve(`${systemDrive}\\$Recycle.Bin`),
+    path.resolve(`${systemDrive}\\PerfLogs`),
+    path.resolve(`${systemDrive}\\Boot`),
+    path.join(homeDir, 'AppData', 'Roaming'),
+    path.join(homeDir, 'AppData', 'LocalLow'),
+    path.join(homeDir, 'AppData', 'Local', 'Microsoft'),
+    path.join(homeDir, 'AppData', 'Local', 'Programs'),
+    path.join(homeDir, 'AppData', 'Local', 'Packages'),
+    path.join(homeDir, '.ssh'),
+    path.join(homeDir, '.gnupg'),
+    path.join(homeDir, '.gemini'),
+    astrixRepoRoot,
+  ];
+
+  if (deps.app && typeof deps.app.getPath === 'function') {
+    for (const appKey of ['userData', 'exe']) {
+      try {
+        const val = deps.app.getPath(appKey);
+        if (val) {
+          const resolved = path.resolve(val);
+          const checkTarget = appKey === 'exe' ? path.dirname(resolved) : resolved;
+          if (/^(?:personal-ai-assistant|astrix)$/i.test(path.basename(checkTarget))) {
+            blockedSubtrees.push(checkTarget);
+          }
+        }
+      } catch {
+        // Ignore unavailable app path key in test mocks
+      }
+    }
+    if (typeof deps.app.getAppPath === 'function') {
+      try {
+        const appPath = deps.app.getAppPath();
+        if (appPath) blockedSubtrees.push(path.resolve(appPath));
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  const blockedExactRoots = [
+    usersDir,
+    homeDir,
+    path.join(homeDir, 'OneDrive'),
+    path.join(homeDir, 'OneDrive', 'Desktop'),
+    path.join(homeDir, 'OneDrive', 'Documents'),
+    path.join(homeDir, 'Desktop'),
+    path.join(homeDir, 'Documents'),
+    path.join(homeDir, 'Downloads'),
+    path.join(homeDir, 'Pictures'),
+    path.join(homeDir, 'Music'),
+    path.join(homeDir, 'Videos'),
+    path.join(homeDir, 'AppData'),
+    path.join(homeDir, 'AppData', 'Local'),
+    path.resolve(os.tmpdir()),
+  ];
+
+  if (deps.app && typeof deps.app.getPath === 'function') {
+    for (const libKey of ['desktop', 'documents', 'downloads']) {
+      try {
+        const val = deps.app.getPath(libKey);
+        if (val) blockedExactRoots.push(path.resolve(val));
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  return {
+    blockedSubtrees: blockedSubtrees.map((p) => p.toLowerCase()),
+    blockedExactRoots: blockedExactRoots.map((p) => p.toLowerCase()),
+  };
+}
+
+function isPathProtectedFromDeletion(candidatePath, policy) {
+  const normalized = path.resolve(candidatePath).replace(/\\+$/, '').toLowerCase();
+  if (/^[a-z]:$/.test(normalized)) {
+    return 'Drive roots cannot be deleted.';
+  }
+  for (const exact of policy.blockedExactRoots) {
+    if (normalized === exact.replace(/\\+$/, '')) {
+      return `Protected root folder "${candidatePath}" cannot be deleted directly; specify a subfolder or file inside it.`;
+    }
+  }
+  for (const subtree of policy.blockedSubtrees) {
+    const cleanSubtree = subtree.replace(/\\+$/, '');
+    if (normalized === cleanSubtree || normalized.startsWith(`${cleanSubtree}${path.sep}`)) {
+      return `Protected system, application, or ASTRIX directory "${candidatePath}" cannot be deleted.`;
+    }
+  }
+  return null;
+}
+
+function inspectAncestorSymlinks(targetPath, fsImpl) {
+  const resolved = path.resolve(targetPath);
+  const parsed = path.parse(resolved);
+  const rel = resolved.slice(parsed.root.length);
+  const parts = rel.split(/[\\/]+/).filter(Boolean);
+  let cur = parsed.root;
+  // Check every ancestor above target (parts.length - 1)
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    cur = path.join(cur, parts[i]);
+    if (!fsImpl.existsSync(cur)) {
+      return { ok: false, error: `Parent directory does not exist: ${cur}` };
+    }
+    const st = fsImpl.lstatSync(cur);
+    if (st.isSymbolicLink()) {
+      return {
+        ok: false,
+        error: `Path traverses through symbolic link/junction "${cur}", which is blocked for safety.`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+function resolveSafeDeleteTarget(params, deps) {
+  const fsImpl = deps.fs || fs;
+  let candidatePath = '';
+
+  if (params.targetPath) {
+    candidatePath = path.resolve(params.targetPath);
+  } else {
+    const ws = resolveSafeWorkspaceTarget(params.rootId, params.relativePath, deps);
+    if (!ws.ok) {
+      return { ok: false, error: ws.error };
+    }
+    candidatePath = ws.targetPath;
+  }
+
+  const policy = getProtectedDeletePolicy(deps);
+  const directProtectedMsg = isPathProtectedFromDeletion(candidatePath, policy);
+  if (directProtectedMsg) {
+    return { ok: false, error: directProtectedMsg };
+  }
+
+  const ancestorCheck = inspectAncestorSymlinks(candidatePath, fsImpl);
+  if (!ancestorCheck.ok) {
+    return ancestorCheck;
+  }
+
+  if (!deps.existsSync(candidatePath)) {
+    return { ok: false, error: `Target does not exist on disk: ${candidatePath}` };
+  }
+
+  let lstat;
+  try {
+    lstat = fsImpl.lstatSync(candidatePath);
+  } catch (error) {
+    return { ok: false, error: `Cannot inspect target "${candidatePath}": ${error.message}` };
+  }
+
+  if (lstat.isSymbolicLink()) {
+    return {
+      ok: false,
+      error: `Target "${candidatePath}" is a symbolic link or junction. Deleting symlinks/junctions via automated delete is blocked to prevent unintended external target impact.`,
+    };
+  }
+
+  if (deps.realpathSync) {
+    try {
+      const parentReal = deps.realpathSync(path.dirname(candidatePath));
+      const realFull = path.join(parentReal, path.basename(candidatePath));
+      const realProtectedMsg = isPathProtectedFromDeletion(realFull, policy);
+      if (realProtectedMsg) {
+        return { ok: false, error: realProtectedMsg };
+      }
+      candidatePath = realFull;
+    } catch (error) {
+      return { ok: false, error: `Failed to verify canonical target path: ${error.message}` };
+    }
+  }
+
+  const targetType = lstat.isDirectory() ? 'folder' : lstat.isFile() ? 'file' : 'other';
+  if (targetType === 'other') {
+    return { ok: false, error: `Unsupported filesystem entry type at "${candidatePath}".` };
+  }
+  if (params.expectedType && params.expectedType !== 'auto' && params.expectedType !== targetType) {
+    return {
+      ok: false,
+      error: `Target "${candidatePath}" is a ${targetType}, not a ${params.expectedType}.`,
+    };
+  }
+
+  return {
+    ok: true,
+    targetPath: candidatePath,
+    targetType,
+    lstat,
+    isOneDrive: /[\\/]onedrive(?:[\\/]|$)/i.test(candidatePath),
+  };
+}
+
+function inspectDirectoryImpact(targetPath, targetType, lstat, fsImpl) {
+  if (targetType === 'file') {
+    return {
+      fileCount: 1,
+      folderCount: 0,
+      totalBytes: Number(lstat.size || 0),
+      empty: false,
+      truncated: false,
+      impactSummary: `Single file (${Number(lstat.size || 0)} bytes)`,
+    };
+  }
+
+  let fileCount = 0;
+  let folderCount = 0;
+  let totalBytes = 0;
+  let truncated = false;
+  const maxEntries = 5000;
+  const stack = [targetPath];
+
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    const entries = fsImpl.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (fileCount + folderCount >= maxEntries) {
+        truncated = true;
+        break;
+      }
+      if (entry.isSymbolicLink && entry.isSymbolicLink()) {
+        // Never follow nested symlinks out of target; count entry conservatively
+        fileCount += 1;
+        continue;
+      }
+      if (entry.isDirectory()) {
+        folderCount += 1;
+        stack.push(path.join(dir, entry.name));
+      } else {
+        fileCount += 1;
+        try {
+          const st = fsImpl.lstatSync(path.join(dir, entry.name));
+          totalBytes += Number(st.size || 0);
+        } catch {
+          // Skip transient stat
+        }
+      }
+    }
+    if (truncated) break;
+  }
+
+  const empty = fileCount === 0 && folderCount === 0;
+  return {
+    fileCount,
+    folderCount,
+    totalBytes,
+    empty,
+    truncated,
+    impactSummary: empty
+      ? 'Empty folder (0 nested items)'
+      : `Folder and its contents (${fileCount}${truncated ? '+' : ''} file${fileCount === 1 ? '' : 's'}, ${folderCount} subfolder${folderCount === 1 ? '' : 's'})`,
+  };
+}
+
+async function moveTargetToRecycleBin(targetPath, targetType, deps) {
+  if (typeof deps.trashItem === 'function') {
+    await deps.trashItem(targetPath);
+    return { ok: true, backend: 'injected_trash_item' };
+  }
+  if (deps.shell && typeof deps.shell.trashItem === 'function') {
+    await deps.shell.trashItem(targetPath);
+    return { ok: true, backend: 'electron_shell_trashItem' };
+  }
+
+  const scriptPath = path.join(__dirname, 'scripts', 'trashBridge.ps1');
+  const unpackedScript = scriptPath.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+  const resolvedScript =
+    unpackedScript !== scriptPath && fs.existsSync(unpackedScript) ? unpackedScript : scriptPath;
+
+  const execFn = deps.execFile || execFile;
+  const run = await execFilePromise(
+    execFn,
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      resolvedScript,
+      '-TargetPath',
+      targetPath,
+      '-TargetType',
+      targetType,
+    ],
+    { timeout: 15000, maxBuffer: 256 * 1024, windowsHide: true },
+  );
+
+  if (run.exitCode !== 0) {
+    let parsedMsg = run.stderr || run.errorMessage || 'Recycle Bin operation failed.';
+    try {
+      const parsed = JSON.parse(String(run.stdout || '').trim());
+      if (parsed?.message) parsedMsg = parsed.message;
+    } catch {
+      // Keep stderr message
+    }
+    throw new Error(parsedMsg);
+  }
+  return { ok: true, backend: 'windows_recycle_bin_fileio' };
+}
+
+async function handleInspectDeleteTarget({ requestId, params }, deps) {
+  const resolved = resolveSafeDeleteTarget(params, deps);
+  if (!resolved.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'inspect_delete_target',
+      requestId,
+      status: 'rejected',
+      message: resolved.error,
+    });
+  }
+
+  const impact = inspectDirectoryImpact(
+    resolved.targetPath,
+    resolved.targetType,
+    resolved.lstat,
+    deps.fs,
+  );
+  const method = params.method || 'recycle_bin';
+  const oneDriveNote = resolved.isOneDrive
+    ? 'This item is inside a OneDrive-synchronized folder. Moving it to Recycle Bin or deleting it may also affect synced cloud copies across devices.'
+    : '';
+  const approvalToken = computeDeleteApprovalToken(
+    resolved.targetPath,
+    resolved.targetType,
+    method,
+  );
+
+  return createActionResult({
+    ok: true,
+    actionId: 'inspect_delete_target',
+    requestId,
+    status: 'executed',
+    message: `Verified ${resolved.targetType} at "${resolved.targetPath}" (${impact.impactSummary}). Awaiting confirmation to ${method === 'permanent' ? 'permanently delete' : 'move to Recycle Bin'}.`,
+    details: {
+      verified: true,
+      targetPath: resolved.targetPath,
+      targetType: resolved.targetType,
+      method,
+      isOneDrive: resolved.isOneDrive,
+      oneDriveNote,
+      ...impact,
+      approvalToken,
+      binding: {
+        targetPath: resolved.targetPath,
+        confirmedTargetPath: resolved.targetPath,
+        confirmedTargetType: resolved.targetType,
+        confirmedMethod: method,
+        approvalToken,
+      },
+    },
+  });
+}
+
+async function handleDeletePath({ requestId, params, userApproved }, deps) {
+  if (userApproved !== true) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_path',
+      requestId,
+      status: 'denied',
+      message: 'File or folder deletion always requires explicit user confirmation.',
+    });
+  }
+
+  const resolved = resolveSafeDeleteTarget(params, deps);
+  if (!resolved.ok) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_path',
+      requestId,
+      status: 'rejected',
+      message: resolved.error,
+    });
+  }
+
+  const method = params.method || 'recycle_bin';
+  const normalizedTargetLower = resolved.targetPath.toLowerCase();
+
+  // Enforce strict target, type, and method binding when present (and verify approvalToken if provided)
+  if (
+    !params.confirmedTargetPath ||
+    path.resolve(params.confirmedTargetPath).toLowerCase() !== normalizedTargetLower
+  ) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_path',
+      requestId,
+      status: 'rejected',
+      message:
+        'Approval target mismatch: deletion aborted because confirmedTargetPath does not strictly match the resolved target.',
+    });
+  }
+  if (
+    params.confirmedTargetType &&
+    params.confirmedTargetType !== resolved.targetType
+  ) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_path',
+      requestId,
+      status: 'rejected',
+      message: `Target type mismatch: expected ${params.confirmedTargetType} but found ${resolved.targetType}.`,
+    });
+  }
+  if (params.confirmedMethod && params.confirmedMethod !== method) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_path',
+      requestId,
+      status: 'rejected',
+      message: `Deletion method mismatch: approved "${params.confirmedMethod}" but requested "${method}".`,
+    });
+  }
+  const expectedToken = computeDeleteApprovalToken(
+    resolved.targetPath,
+    resolved.targetType,
+    method,
+  );
+  if (params.approvalToken && params.approvalToken !== expectedToken) {
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_path',
+      requestId,
+      status: 'rejected',
+      message: 'Approval token mismatch: target or deletion parameters changed after inspection.',
+    });
+  }
+
+  const parentDir = path.dirname(resolved.targetPath);
+  const siblingsBefore = deps.fs
+    .readdirSync(parentDir)
+    .filter((name) => name.toLowerCase() !== path.basename(resolved.targetPath).toLowerCase());
+
+  const impact = inspectDirectoryImpact(
+    resolved.targetPath,
+    resolved.targetType,
+    resolved.lstat,
+    deps.fs,
+  );
+
+  try {
+    let deleteBackend = 'fs_rmSync';
+    if (method === 'recycle_bin') {
+      const trashRes = await moveTargetToRecycleBin(resolved.targetPath, resolved.targetType, deps);
+      deleteBackend = trashRes.backend;
+    } else {
+      deps.fs.rmSync(resolved.targetPath, {
+        recursive: resolved.targetType === 'folder',
+        force: false,
+      });
+    }
+
+    const stillExists = deps.existsSync(resolved.targetPath);
+    if (stillExists) {
+      return createActionResult({
+        ok: false,
+        actionId: 'delete_path',
+        requestId,
+        status: 'error',
+        message: `Verification failed: "${resolved.targetPath}" still exists after ${method === 'recycle_bin' ? 'Recycle Bin move' : 'permanent deletion'}.`,
+        details: { verified: false, targetPath: resolved.targetPath, method },
+      });
+    }
+
+    const siblingsAfter = deps.fs.readdirSync(parentDir);
+    const unaffectedSiblings = siblingsBefore.every((name) => siblingsAfter.includes(name));
+
+    return createActionResult({
+      ok: true,
+      actionId: 'delete_path',
+      requestId,
+      status: 'executed',
+      message:
+        method === 'recycle_bin'
+          ? `Moved ${resolved.targetType} "${resolved.targetPath}" to the Windows Recycle Bin (${impact.impactSummary}) and verified removal from original location.`
+          : `Permanently deleted ${resolved.targetType} "${resolved.targetPath}" (${impact.impactSummary}) and verified removal from disk.`,
+      details: {
+        verified: true,
+        existedBefore: true,
+        targetPath: resolved.targetPath,
+        targetType: resolved.targetType,
+        method,
+        deleteBackend,
+        recoverable: method === 'recycle_bin',
+        isOneDrive: resolved.isOneDrive,
+        unaffectedSiblings,
+        ...impact,
+      },
+    });
+  } catch (error) {
+    const isLock = /EBUSY|EPERM|EACCES|locked|being used by another process/i.test(error?.message || '');
+    return createActionResult({
+      ok: false,
+      actionId: 'delete_path',
+      requestId,
+      status: 'error',
+      message: isLock
+        ? `Cannot complete deletion because an item in "${resolved.targetPath}" is locked or permission was denied: ${error.message}`
+        : `Deletion failed without falling back to unsafe operations: ${error.message}`,
+      details: {
+        verified: false,
+        targetPath: resolved.targetPath,
+        method,
+        lockedOrDenied: isLock,
+      },
+    });
+  }
+}
+
 const ACTION_HANDLERS = {
   open_app: handleOpenApp,
   open_app_or_web: handleOpenAppOrWeb,
@@ -1586,6 +2125,8 @@ const ACTION_HANDLERS = {
   wait_for_app_state: handleWaitForAppState,
   inspect_workspace_project: handleInspectWorkspaceProject,
   run_workspace_program: handleRunWorkspaceProgram,
+  inspect_delete_target: handleInspectDeleteTarget,
+  delete_path: handleDeletePath,
 };
 
 function isPermissionGrantedForAction(contract, classification, permissionPolicy, userApproved) {
@@ -1675,6 +2216,8 @@ async function executeDeviceAction(rawRequest, overrides = {}) {
     shell: overrides.shell,
     fs: overrides.fs || fs,
     execFile: overrides.execFile || execFile,
+    trashItem: overrides.trashItem,
+    osHomedir: overrides.osHomedir,
     uiAutomation: overrides.uiAutomation || createUiAutomationClient(),
     resolveAppExecutable: overrides.resolveAppExecutable || resolveAppExecutable,
     resolveAppOrWebTarget: overrides.resolveAppOrWebTarget || resolveAppOrWebTarget,

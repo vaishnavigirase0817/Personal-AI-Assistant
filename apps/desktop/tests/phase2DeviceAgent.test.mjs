@@ -14,7 +14,7 @@ const { executeDeviceAction, resolveAppExecutable } = require('../electron/devic
 
 describe('Phase 2 Shared Action Contracts & Validation', () => {
   it('validates all registered contracts and rejects unknown actions or unexpected fields', () => {
-    assert.equal(Object.keys(contractsJson.actions).length, 23);
+    assert.equal(Object.keys(contractsJson.actions).length, 25);
 
     const unknownAction = sharedActions.validateActionRequest({
       requestId: 'req-1',

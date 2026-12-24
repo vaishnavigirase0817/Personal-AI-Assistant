@@ -41,6 +41,7 @@ export function VoiceWorkspace({
   onLogout,
 }) {
   const [voicePhase, setVoicePhase] = useState('idle'); // 'idle' | 'listening' | 'processing' | 'error'
+  const [micAudioLevel, setMicAudioLevel] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [transcriptPreview, setTranscriptPreview] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
@@ -59,6 +60,7 @@ export function VoiceWorkspace({
       captureRef.current.abort();
       captureRef.current = null;
     }
+    setMicAudioLevel(0);
     setVoicePhase('idle');
   }, []);
 
@@ -97,6 +99,7 @@ export function VoiceWorkspace({
     }
 
     startingCaptureRef.current = true;
+    setMicAudioLevel(0);
     setVoiceNotice('');
     setVoiceErrorCode('');
     setTranscriptPreview('');
@@ -110,12 +113,16 @@ export function VoiceWorkspace({
             setVoicePhase(nextPhase);
           }
         },
+        onAudioLevel: (lvl) => {
+          setMicAudioLevel(lvl);
+        },
         onInterim: (interim) => {
           setTranscriptPreview(interim);
         },
         onFinal: (finalTranscript) => {
           startingCaptureRef.current = false;
           captureRef.current = null;
+          setMicAudioLevel(0);
           setVoicePhase('idle');
           setVoiceErrorCode('');
           setTranscriptPreview(finalTranscript);
@@ -132,6 +139,7 @@ export function VoiceWorkspace({
         onError: (friendlyError, errorCode = '') => {
           startingCaptureRef.current = false;
           captureRef.current = null;
+          setMicAudioLevel(0);
           setVoicePhase('error');
           setVoiceErrorCode(errorCode);
           setVoiceNotice(friendlyError);
@@ -139,6 +147,7 @@ export function VoiceWorkspace({
         onEnd: () => {
           startingCaptureRef.current = false;
           captureRef.current = null;
+          setMicAudioLevel(0);
           setVoicePhase((prev) =>
             prev === 'listening' || prev === 'processing' ? 'idle' : prev,
           );
@@ -212,7 +221,9 @@ export function VoiceWorkspace({
             />
             <span>
               {voicePhase === 'listening'
-                ? 'Microphone Live'
+                ? micAudioLevel > 1
+                  ? `Microphone Live (${micAudioLevel}%)`
+                  : 'Microphone Live'
                 : voicePhase === 'processing'
                   ? 'Processing Speech'
                   : voiceDisplay.label !== 'Idle'

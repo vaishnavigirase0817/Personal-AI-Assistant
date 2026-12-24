@@ -61,6 +61,183 @@ export function buildGoalMetadata({
   };
 }
 
+function extractDeletionSpec(text, detectWorkspaceRoot) {
+  const lower = text.toLowerCase();
+  const hasDeleteVerb =
+    /\b(?:delete|remove|trash|erase)\b/i.test(lower) ||
+    (/\bmove\b/i.test(lower) && /\brecycle\s*bin\b/i.test(lower));
+  if (!hasDeleteVerb || /\b(?:conversation|chat|history|popup|notification)\b/i.test(lower)) {
+    return null;
+  }
+
+  const method =
+    /\b(?:permanently|permanent\s+delet|erase\s+forever|skip\s+(?:the\s+)?recycle\s*bin|without\s+recycle\s*bin)\b/i.test(
+      lower,
+    )
+      ? 'permanent'
+      : 'recycle_bin';
+
+  const expectedType = /\b(?:folder|directory|dir)\b/i.test(lower)
+    ? 'folder'
+    : /\bfile\b/i.test(lower)
+      ? 'file'
+      : 'auto';
+
+  // 1. Explicit absolute Windows path (supports spaces, e.g., C:\Users\ban mata\OneDrive\Desktop\College Projects)
+  const quotedAbsMatch = text.match(/["']([A-Za-z]:[\\/][^"'\n]+?)["']/);
+  const unquotedAbsMatch = text.match(
+    /\b([A-Za-z]:[\\/][^\n"<>|*?;]+?)(?=\s+(?:to\s+(?:the\s+)?recycle\s*bin|permanently|permanent)\b|\s*$)/i,
+  );
+  const rawAbsPath = (quotedAbsMatch?.[1] || unquotedAbsMatch?.[1] || '')
+    .trim()
+    .replace(/[.!?]+$/, '')
+    .trim();
+
+  if (rawAbsPath) {
+    if (/[\\/](?:\.\.)(?:[\\/]|$)/.test(rawAbsPath)) {
+      return {
+        kind: 'blocked',
+        summary: 'Path traversal ("..") is strictly blocked for file and folder deletion.',
+      };
+    }
+    if (/^[A-Za-z]:[\\/]*$/.test(rawAbsPath)) {
+      return {
+        kind: 'blocked',
+        summary: 'Drive roots cannot be deleted.',
+      };
+    }
+    return {
+      kind: 'target',
+      targetPath: rawAbsPath.replace(/\//g, '\\'),
+      expectedType,
+      method,
+    };
+  }
+
+  // 2. Named relative item inside authorized root
+  const explicitRootMatch = lower.match(/\b(desktop|documents|downloads)\b/);
+  const explicitRoot = explicitRootMatch ? explicitRootMatch[1] : null;
+
+  let relativeName = '';
+  const namedMatch = text.match(
+    /(?:folder|directory|file)\s+(?:named|called)\s+["']?([A-Za-z0-9 _./\\-]+?)["']?(?=\s+(?:from|in|on|inside|at|to\s+(?:the\s+)?recycle|permanently)\b|$)/i,
+  );
+  const fileExtMatch = text.match(
+    /(?:delete|remove|trash|erase|move)\s+(?:the\s+)?(?:file\s+)?["']?([A-Za-z0-9 _./\\-]+\.[A-Za-z0-9]{1,8})["']?(?=\s+(?:from|in|on|inside|to\s+(?:the\s+)?recycle|permanently)\b|$)/i,
+  );
+  const folderAfterVerbMatch = text.match(
+    /(?:delete|remove|trash|erase)\s+(?:the\s+)?(?:folder|directory)\s+(?!named\b|called\b|from\b|on\b|in\b|at\b|to\b)["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:from|in|on|inside|to\s+(?:the\s+)?recycle|permanently)\b|$)/i,
+  );
+
+  relativeName = (namedMatch?.[1] || fileExtMatch?.[1] || folderAfterVerbMatch?.[1] || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/[.!?]+$/, '')
+    .trim();
+
+  if (
+    !relativeName ||
+    /^(?:it|this|that|selected|the\s+selected|this\s+folder|selected\s+folder|my\s+folder|folder|file)$/i.test(
+      relativeName,
+    )
+  ) {
+    return {
+      kind: 'clarification',
+      title: 'Exact Target Path Needed Before Deletion',
+      summary:
+        'Please specify the exact folder/file name and location (e.g., "Delete the folder named College Projects on Desktop" or "Delete C:\\Users\\...\\College Projects"). ASTRIX never guesses which file or folder to delete.',
+    };
+  }
+
+  const rootId =
+    explicitRoot || (expectedType === 'folder' ? 'desktop' : detectWorkspaceRoot(text));
+
+  return {
+    kind: 'target',
+    rootId,
+    relativePath: relativeName,
+    expectedType,
+    method,
+  };
+}
+
+export function buildDeletionGoalPlan(text, { createStep, detectWorkspaceRoot }) {
+  const spec = extractDeletionSpec(text, detectWorkspaceRoot);
+  if (!spec) {
+    return null;
+  }
+  if (spec.kind === 'blocked' || spec.kind === 'clarification') {
+    return {
+      kind: spec.kind,
+      title: spec.title || 'Deletion Blocked by Safety Policy',
+      summary: spec.summary,
+      goalAnalysis: buildGoalMetadata({
+        originalInstruction: text,
+        goalSummary: spec.summary,
+        requiredCapabilities: ['file_management'],
+        executionMode: spec.kind === 'clarification' ? 'clarification' : 'unsupported_capability',
+      }),
+      steps: [],
+    };
+  }
+
+  const targetParams = spec.targetPath
+    ? { targetPath: spec.targetPath, expectedType: spec.expectedType, method: spec.method }
+    : {
+        rootId: spec.rootId,
+        relativePath: spec.relativePath,
+        expectedType: spec.expectedType,
+        method: spec.method,
+      };
+  const targetDisplay = spec.targetPath || `${spec.rootId}/${spec.relativePath}`;
+  const methodDisplay =
+    spec.method === 'permanent' ? 'Permanent deletion (non-recoverable)' : 'Move to Recycle Bin';
+  const typeLabel =
+    spec.expectedType === 'folder' ? 'folder' : spec.expectedType === 'file' ? 'file' : 'item';
+
+  const step1 = createStep({
+    stepId: 'step-1',
+    actionId: 'inspect_delete_target',
+    label: `Inspect target ${typeLabel} before confirmation`,
+    params: targetParams,
+    targetDisplay,
+    summary: `Verify ${targetDisplay} exists, check nested contents, and validate protection rules without altering disk.`,
+  });
+
+  const step2 = createStep({
+    stepId: 'step-2',
+    actionId: 'delete_path',
+    label:
+      spec.method === 'permanent'
+        ? `Permanently delete ${targetDisplay}`
+        : `Move ${targetDisplay} to Recycle Bin`,
+    params: targetParams,
+    dependsOn: ['step-1'],
+    targetDisplay,
+    summary: `${methodDisplay}: ${targetDisplay}`,
+  });
+
+  const goalSummary = `Inspect ${targetDisplay}, enforce protected-path validation, and await explicit confirmation to ${
+    spec.method === 'permanent' ? 'permanently delete' : 'move it to the Windows Recycle Bin'
+  }.`;
+
+  return {
+    kind: 'plan',
+    title: `${spec.method === 'permanent' ? 'Permanent Delete' : 'Recycle Bin'}: ${
+      spec.targetPath ? spec.targetPath.split(/[\\/]/).pop() : spec.relativePath
+    }`,
+    summary: goalSummary,
+    goalAnalysis: buildGoalMetadata({
+      originalInstruction: text,
+      goalSummary,
+      requiredCapabilities: ['file_management', 'task_orchestration'],
+      executionMode: 'multi_step_workflow',
+      targetApp: 'Windows Filesystem',
+    }),
+    steps: [step1, step2],
+  };
+}
+
 export function buildGoalAwarePlan(text, helpers) {
   const { createStep, detectWorkspaceRoot, detectAppId, contracts } = helpers;
   const lower = text.toLowerCase();

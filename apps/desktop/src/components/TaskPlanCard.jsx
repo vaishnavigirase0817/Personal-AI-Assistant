@@ -75,8 +75,11 @@ function getSensitivityNotice(step) {
   if (step.involvesSensitiveAuth) {
     return 'Account authentication or security involved. Enter passwords or OTPs directly in the trusted application only.';
   }
-  if (step.actionId === 'delete_file' || step.params?.overwrite) {
-    return 'Destructive file operation involved. Existing file contents cannot be recovered automatically.';
+  if (step.actionId === 'delete_path' || step.actionId === 'delete_file' || step.params?.overwrite) {
+    if (step.params?.method === 'permanent' || step.actionId === 'delete_file') {
+      return 'Permanent deletion skips Recycle Bin and existing contents cannot normally be restored.';
+    }
+    return 'Moving to Windows Recycle Bin removes the item from its folder while preserving Recycle Bin recovery.';
   }
   return 'Permission confirmation required by your current Settings.';
 }
@@ -229,17 +232,65 @@ export function TaskPlanCard({
 
               {isAwaiting && (
                 <div className="approval-summary" role="region" aria-label="Approval details">
-                  <div className="approval-summary__row">
-                    <span className="approval-summary__key">App / Account:</span>
-                    <span className="approval-summary__val">
-                      {step.targetDisplay || step.label}
-                    </span>
-                  </div>
-                  <div className="approval-summary__row">
-                    <span className="approval-summary__key">Action:</span>
-                    <span className="approval-summary__val">{step.summary}</span>
-                  </div>
-                  <div className="approval-summary__notice">{getSensitivityNotice(step)}</div>
+                  {step.deletionPreview ? (
+                    <>
+                      <div className="approval-summary__row">
+                        <span className="approval-summary__key">Operation:</span>
+                        <span className="approval-summary__val">{step.deletionPreview.operation}</span>
+                      </div>
+                      <div className="approval-summary__row">
+                        <span className="approval-summary__key">Exact target:</span>
+                        <span className="approval-summary__val approval-summary__path">
+                          {step.deletionPreview.exactTarget}
+                        </span>
+                      </div>
+                      <div className="approval-summary__row">
+                        <span className="approval-summary__key">Target type:</span>
+                        <span className="approval-summary__val">{step.deletionPreview.targetType}</span>
+                      </div>
+                      <div className="approval-summary__row">
+                        <span className="approval-summary__key">Deletion method:</span>
+                        <span className="approval-summary__val">
+                          {step.deletionPreview.deletionMethod}
+                        </span>
+                      </div>
+                      <div className="approval-summary__row">
+                        <span className="approval-summary__key">Impact:</span>
+                        <span className="approval-summary__val">{step.deletionPreview.impact}</span>
+                      </div>
+                      {step.deletionPreview.hasNestedContents && (
+                        <div className="approval-summary__warning">
+                          Warning: This folder contains nested files or subfolders that will also be
+                          included.
+                        </div>
+                      )}
+                      {step.deletionPreview.isOneDrive && (
+                        <div className="approval-summary__warning">
+                          {step.deletionPreview.oneDriveNote}
+                        </div>
+                      )}
+                      {step.deletionPreview.isPermanent && (
+                        <div className="approval-summary__warning approval-summary__warning--danger">
+                          Permanent deletion bypasses the Recycle Bin and cannot normally be
+                          restored.
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="approval-summary__row">
+                        <span className="approval-summary__key">App / Account:</span>
+                        <span className="approval-summary__val">
+                          {step.targetDisplay || step.label}
+                        </span>
+                      </div>
+                      <div className="approval-summary__row">
+                        <span className="approval-summary__key">Action:</span>
+                        <span className="approval-summary__val">{step.summary}</span>
+                      </div>
+                      <div className="approval-summary__notice">{getSensitivityNotice(step)}</div>
+                    </>
+                  )}
                 </div>
               )}
 
@@ -287,14 +338,14 @@ export function TaskPlanCard({
                     className="approve-btn"
                     onClick={() => onApproveStep(messageId, step.stepId)}
                   >
-                    Approve & Continue
+                    {step.deletionPreview ? 'Approve' : 'Approve & Continue'}
                   </button>
                   <button
                     type="button"
                     className="deny-btn"
                     onClick={() => onDenyStep(messageId, step.stepId)}
                   >
-                    Deny
+                    {step.deletionPreview ? 'Cancel' : 'Deny'}
                   </button>
                 </div>
               )}

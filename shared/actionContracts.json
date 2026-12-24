@@ -359,6 +359,42 @@
       "requiresConfirmation": true,
       "allowedRunners": ["java_run", "node_run", "python_run", "npm_test", "npm_lint", "npm_build"],
       "allowedParams": ["rootId", "workspaceRelativePath", "runner", "entryFile"]
+    },
+    "inspect_delete_target": {
+      "actionId": "inspect_delete_target",
+      "label": "Inspect Deletion Target",
+      "description": "Safely inspect a file or folder before deletion confirmation without modifying anything on disk.",
+      "permissionLevel": "device.filesystem.inspect_delete",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedMethods": ["recycle_bin", "permanent"],
+      "allowedTargetTypes": ["auto", "file", "folder"],
+      "allowedParams": ["targetPath", "rootId", "relativePath", "expectedType", "method"]
+    },
+    "delete_path": {
+      "actionId": "delete_path",
+      "label": "Delete File or Folder",
+      "description": "Move a verified file or folder to the Windows Recycle Bin (default) or permanently delete it only after explicit, target-bound user approval.",
+      "permissionLevel": "device.filesystem.delete_path",
+      "permissionCategory": "high_impact",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "requiresConfirmation": true,
+      "allowedMethods": ["recycle_bin", "permanent"],
+      "allowedTargetTypes": ["auto", "file", "folder"],
+      "allowedParams": [
+        "targetPath",
+        "rootId",
+        "relativePath",
+        "expectedType",
+        "method",
+        "confirmedTargetPath",
+        "confirmedTargetType",
+        "confirmedMethod",
+        "approvalToken"
+      ]
     }
   }
 }

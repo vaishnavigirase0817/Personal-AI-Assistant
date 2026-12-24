@@ -77,6 +77,8 @@ function createNativeVoiceManager({
   scriptPath = resolveVoiceScriptPath(),
   platform = process.platform,
   onPhaseChange = () => {},
+  onInterim = () => {},
+  onAudioLevel = () => {},
 } = {}) {
   let activeChild = null;
   let cancelledByUser = false;
@@ -224,6 +226,10 @@ function createNativeVoiceManager({
           const evt = parseNativeVoiceLine(line);
           if (evt?.type === 'phase' && typeof evt.phase === 'string') {
             onPhaseChange(evt.phase);
+          } else if (evt?.type === 'interim' && typeof evt.text === 'string') {
+            onInterim(evt.text);
+          } else if (evt?.type === 'audio' && typeof evt.level === 'number') {
+            onAudioLevel(evt.level);
           }
         }
       });

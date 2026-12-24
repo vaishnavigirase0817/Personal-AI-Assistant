@@ -2540,3 +2540,25 @@
   cursor: pointer;
   flex-shrink: 0;
 }
+
+.approval-summary__path {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.approval-summary__warning {
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  color: #92400e;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.approval-summary__warning--danger {
+  background: #fef2f2;
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #b91c1c;
+  font-weight: 600;
+}

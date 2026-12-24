@@ -26,6 +26,22 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('assistant:voice-phase', listener);
       return () => ipcRenderer.removeListener('assistant:voice-phase', listener);
     },
+    onNativeVoiceInterim: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:voice-interim', listener);
+      return () => ipcRenderer.removeListener('assistant:voice-interim', listener);
+    },
+    onNativeVoiceAudio: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:voice-audio', listener);
+      return () => ipcRenderer.removeListener('assistant:voice-audio', listener);
+    },
     openSpeechPrivacySettings: () => ipcRenderer.invoke('assistant:open-speech-settings'),
     getShortcuts: () => ipcRenderer.invoke('assistant:get-shortcuts'),
     updateShortcuts: (shortcuts) => {

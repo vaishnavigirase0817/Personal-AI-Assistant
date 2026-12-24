@@ -443,4 +443,50 @@ describe('ASTRIX Voice Parser & App-or-Web Discovery', () => {
       'Speech recognition unavailable',
     );
   });
+
+  it('streams native voice interim text, audio level, and recognized final result cleanly', async () => {
+    const phases = [];
+    const interims = [];
+    const audioLevels = [];
+    const EventEmitter = (await import('node:events')).EventEmitter;
+
+    const fakeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {};
+      queueMicrotask(() => {
+        child.stdout.emit(
+          'data',
+          Buffer.from(
+            [
+              '{"type":"phase","phase":"listening"}',
+              '{"type":"audio","level":18}',
+              '{"type":"interim","text":"open chrome"}',
+              '{"type":"phase","phase":"processing"}',
+              '{"type":"result","ok":true,"status":"recognized","transcript":"open chrome","errorCode":"","message":"Speech recognized.","maxAudioLevel":18}',
+              '',
+            ].join('\n'),
+          ),
+        );
+        child.emit('close', 0);
+      });
+      return child;
+    };
+
+    const mgr = createNativeVoiceManager({
+      platform: 'win32',
+      spawnImpl: fakeSpawn,
+      onPhaseChange: (p) => phases.push(p),
+      onInterim: (t) => interims.push(t),
+      onAudioLevel: (lvl) => audioLevels.push(lvl),
+    });
+
+    const result = await mgr.startCapture({ locale: 'en-US' });
+    assert.equal(result.ok, true);
+    assert.equal(result.transcript, 'open chrome');
+    assert.deepEqual(phases, ['listening', 'processing']);
+    assert.deepEqual(interims, ['open chrome']);
+    assert.deepEqual(audioLevels, [18]);
+  });
 });

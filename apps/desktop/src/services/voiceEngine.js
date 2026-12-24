@@ -187,6 +187,7 @@ export function cancelSpokenAudio() {
 export async function startLiveVoiceCapture({
   locale = 'en-US',
   onInterim,
+  onAudioLevel,
   onPhase,
   onFinal,
   onError,
@@ -207,13 +208,34 @@ export async function startLiveVoiceCapture({
             }
           })
         : () => {};
+    const unsubscribeInterim =
+      typeof win.desktopAPI.onNativeVoiceInterim === 'function'
+        ? win.desktopAPI.onNativeVoiceInterim((payload) => {
+            if (!cancelled && payload?.text) {
+              onInterim?.(payload.text);
+            }
+          })
+        : () => {};
+    const unsubscribeAudio =
+      typeof win.desktopAPI.onNativeVoiceAudio === 'function'
+        ? win.desktopAPI.onNativeVoiceAudio((payload) => {
+            if (!cancelled && typeof payload?.level === 'number') {
+              onAudioLevel?.(payload.level);
+            }
+          })
+        : () => {};
+    const cleanupSubscriptions = () => {
+      unsubscribePhase();
+      unsubscribeInterim();
+      unsubscribeAudio();
+    };
 
     onPhase?.('listening');
 
     win.desktopAPI
       .startNativeVoiceCapture({ locale })
       .then((res) => {
-        unsubscribePhase();
+        cleanupSubscriptions();
         if (cancelled || res?.status === 'aborted' || res?.errorCode === 'aborted') {
           onEnd?.({ completedWithFinal: false });
           return;
@@ -236,7 +258,7 @@ export async function startLiveVoiceCapture({
         onEnd?.({ completedWithFinal: false });
       })
       .catch((err) => {
-        unsubscribePhase();
+        cleanupSubscriptions();
         if (!cancelled) {
           onError?.(err?.message || 'Unable to run Windows speech recognition.', 'native_ipc_error');
         }
@@ -246,7 +268,7 @@ export async function startLiveVoiceCapture({
     return {
       stop() {
         cancelled = true;
-        unsubscribePhase();
+        cleanupSubscriptions();
         win.desktopAPI.cancelNativeVoiceCapture?.().catch(() => {});
       },
       abort() {
