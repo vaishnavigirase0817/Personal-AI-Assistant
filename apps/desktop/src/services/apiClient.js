@@ -171,7 +171,8 @@ export function createApiClient({
       request('PATCH', `/tasks/${encodeURIComponent(taskId)}`, updates),
     deleteTask: (taskId) => request('DELETE', `/tasks/${encodeURIComponent(taskId)}`),
     getPlannerStatus: () => request('GET', '/planner/status'),
-    planWithAI: (instruction) => request('POST', '/planner/plan', { instruction }),
+    planWithAI: (instruction, context = null) =>
+      request('POST', '/planner/plan', { instruction, ...(context ? { context } : {}) }),
     registerDevice: (payload) => request('POST', '/devices', payload),
     listDevices: () => request('GET', '/devices'),
     updateDevice: (deviceId, updates) =>

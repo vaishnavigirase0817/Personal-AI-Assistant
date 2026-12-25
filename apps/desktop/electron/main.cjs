@@ -7,9 +7,12 @@ const electron = require('electron');
 const { resolveSharedFile } = require('./sharedLoader.cjs');
 const { createActionResult, validateActionRequest } = require(resolveSharedFile('actions.cjs'));
 const { executeDeviceAction } = require('./deviceAgent.cjs');
+const { authorizeBackendRequest, requireUnlockedIpcSession } = require('./ipcSecurity.cjs');
 const { startGooglePkceSignIn } = require('./oauthGoogle.cjs');
 const { createSessionAuthManager } = require('./sessionAuth.cjs');
 const { createShortcutManager } = require('./shortcutManager.cjs');
+const { createRuntimePreferencesStore } = require('./runtimePreferences.cjs');
+const { createTrayAndBackgroundManager } = require('./trayAndBackground.cjs');
 const { createNativeVoiceManager } = require('./voiceCapture.cjs');
 
 process.on('uncaughtException', (error) => {
@@ -27,7 +30,7 @@ if (typeof electron === 'string' || !electron.app || !electron.BrowserWindow) {
   process.exit(1);
 }
 
-const { app, BrowserWindow, globalShortcut, ipcMain, session, shell } = electron;
+const { app, BrowserWindow, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } = electron;
 
 console.log('[electron] Process starting...', {
   pid: process.pid,
@@ -171,6 +174,8 @@ function configureAppPaths() {
   });
 }
 
+const launchedInBackground = process.argv.includes('--background-launch');
+
 configureAppPaths();
 
 let mainWindow = null;
@@ -182,8 +187,16 @@ const sessionAuth = createSessionAuthManager({
   backendApiBaseUrl: desktopEnvConfig.apiBaseUrl,
 });
 
-function focusAndSendModeShortcut(mode) {
+const runtimePreferencesStore = createRuntimePreferencesStore({
+  filePath: path.join(app.getPath('userData'), 'runtime-preferences.json'),
+  appApi: app,
+});
+
+let backgroundManager = null;
+
+function openMainWindowFromBackground() {
   if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow({ showOnReady: true });
     return;
   }
   if (mainWindow.isMinimized()) {
@@ -193,10 +206,16 @@ function focusAndSendModeShortcut(mode) {
     mainWindow.show();
   }
   mainWindow.focus();
-  mainWindow.webContents.send('assistant:mode-shortcut', {
-    mode,
-    source: 'global',
-  });
+}
+
+function focusAndSendModeShortcut(mode) {
+  openMainWindowFromBackground();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('assistant:mode-shortcut', {
+      mode,
+      source: 'global',
+    });
+  }
 }
 
 const shortcutManager = createShortcutManager({
@@ -209,6 +228,7 @@ const nativeVoiceManager = createNativeVoiceManager({
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('assistant:voice-phase', { phase });
     }
+    backgroundManager?.updateRuntimeState({ phase: phase || 'standby' });
   },
   onInterim: (text) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -224,6 +244,52 @@ const nativeVoiceManager = createNativeVoiceManager({
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('assistant:voice-mic', mic);
     }
+  },
+});
+
+backgroundManager = createTrayAndBackgroundManager({
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  nativeImage,
+  screen,
+  iconPath: resolveWindowIconPath(),
+  miniPreloadPath: path.join(__dirname, 'miniPreload.cjs'),
+  miniHtmlPath: path.join(__dirname, 'mini', 'mini.html'),
+  preferencesStore: runtimePreferencesStore,
+  getMainWindow: () => mainWindow,
+  isSessionUnlocked: () => sessionAuth.getSessionStatus().authenticated,
+  onOpenMainWindow: () => openMainWindowFromBackground(),
+  onTriggerListen: () => {
+    if (!sessionAuth.getSessionStatus().authenticated) {
+      openMainWindowFromBackground();
+      return;
+    }
+    if (runtimePreferencesStore.get().miniAssistantMuted) {
+      return;
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow({ showOnReady: false });
+    }
+    // Triggers voice capture without forcing the hidden main window open
+    mainWindow?.webContents.send('assistant:trigger-listen-from-mini', { source: 'mini' });
+  },
+  onTogglePause: () => {
+    const cur = runtimePreferencesStore.get();
+    backgroundManager.applyPreferenceUpdates({ miniAssistantPaused: !cur.miniAssistantPaused });
+  },
+  onToggleMute: () => {
+    const cur = runtimePreferencesStore.get();
+    const nextMuted = !cur.miniAssistantMuted;
+    if (nextMuted) {
+      nativeVoiceManager.cancelActiveCapture();
+    }
+    backgroundManager.applyPreferenceUpdates({ miniAssistantMuted: nextMuted });
+  },
+  onExitRequested: () => {
+    nativeVoiceManager.dispose();
+    shortcutManager.unregisterAll();
   },
 });
 
@@ -307,17 +373,16 @@ function configureSecurityPolicies() {
   const activeCsp = isDev ? DEV_CSP : PROD_CSP;
 
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    const isLocalAppDocument = isDev
-      ? typeof details.url === 'string' && details.url.startsWith(DEV_SERVER_ORIGIN)
-      : typeof details.url === 'string' && details.url.startsWith('file://');
+    const isFileUrl = typeof details.url === 'string' && details.url.startsWith('file://');
+    const isDevUrl = isDev && typeof details.url === 'string' && details.url.startsWith(DEV_SERVER_ORIGIN);
 
-    if (!isLocalAppDocument) {
+    if (!isFileUrl && !isDevUrl) {
       callback({ responseHeaders: details.responseHeaders });
       return;
     }
 
     const responseHeaders = { ...details.responseHeaders };
-    responseHeaders['Content-Security-Policy'] = [activeCsp];
+    responseHeaders['Content-Security-Policy'] = [isFileUrl ? PROD_CSP : activeCsp];
     callback({ responseHeaders });
   });
 
@@ -395,8 +460,9 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('assistant:get-device-identity', (event) => {
-    if (!isAuthorizedSender(event)) {
-      throw new Error('Unauthorized IPC sender.');
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      throw new Error(auth.reason);
     }
     return getOrCreateDeviceIdentity();
   });
@@ -429,7 +495,9 @@ function registerIpcHandlers() {
       throw new Error('Unauthorized IPC sender.');
     }
     const idToken = payload && typeof payload.idToken === 'string' ? payload.idToken : '';
-    return sessionAuth.authorizeWithIdToken(idToken);
+    const authRes = await sessionAuth.authorizeWithIdToken(idToken);
+    backgroundManager?.broadcastState();
+    return authRes;
   });
 
   ipcMain.handle('assistant:clear-session', (event) => {
@@ -437,7 +505,99 @@ function registerIpcHandlers() {
       throw new Error('Unauthorized IPC sender.');
     }
     nativeVoiceManager.cancelActiveCapture();
-    return sessionAuth.clearSession();
+    const clearRes = sessionAuth.clearSession();
+    backgroundManager?.broadcastState();
+    return clearRes;
+  });
+
+  ipcMain.handle('assistant:get-background-settings', (event) => {
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      throw new Error(auth.reason);
+    }
+    return backgroundManager.getSnapshot();
+  });
+
+  ipcMain.handle('assistant:update-background-settings', (event, rawPatch) => {
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      return { ok: false, error: auth.reason };
+    }
+    if (!rawPatch || typeof rawPatch !== 'object' || Array.isArray(rawPatch)) {
+      return { ok: false, error: 'Background settings payload must be a plain object.' };
+    }
+    if (rawPatch.miniAssistantMuted === true) {
+      nativeVoiceManager.cancelActiveCapture();
+    }
+    return backgroundManager.applyPreferenceUpdates(rawPatch);
+  });
+
+  ipcMain.handle('assistant:mini-get-state', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      throw new Error('Unauthorized mini-assistant IPC sender.');
+    }
+    return backgroundManager.getSnapshot();
+  });
+
+  ipcMain.handle('assistant:mini-open-main', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    openMainWindowFromBackground();
+    return { ok: true };
+  });
+
+  ipcMain.handle('assistant:mini-toggle-pause', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    const cur = runtimePreferencesStore.get();
+    return backgroundManager.applyPreferenceUpdates({ miniAssistantPaused: !cur.miniAssistantPaused });
+  });
+
+  ipcMain.handle('assistant:mini-toggle-mute', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    const cur = runtimePreferencesStore.get();
+    const nextMuted = !cur.miniAssistantMuted;
+    if (nextMuted) {
+      nativeVoiceManager.cancelActiveCapture();
+    }
+    return backgroundManager.applyPreferenceUpdates({ miniAssistantMuted: nextMuted });
+  });
+
+  ipcMain.handle('assistant:mini-trigger-listen', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    if (!sessionAuth.getSessionStatus().authenticated) {
+      openMainWindowFromBackground();
+      return { ok: false, reason: 'session_locked' };
+    }
+    if (runtimePreferencesStore.get().miniAssistantMuted) {
+      return { ok: false, reason: 'mic_muted' };
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow({ showOnReady: false });
+    }
+    mainWindow?.webContents.send('assistant:trigger-listen-from-mini', { source: 'mini' });
+    return { ok: true };
+  });
+
+  ipcMain.handle('assistant:mini-hide', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.applyPreferenceUpdates({ miniAssistantVisible: false });
+  });
+
+  ipcMain.handle('assistant:mini-exit', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    backgroundManager.exitApplication();
+    return { ok: true };
   });
 
   ipcMain.handle('assistant:native-voice-capture', async (event, payload) => {
@@ -458,6 +618,15 @@ function registerIpcHandlers() {
         transcript: '',
         errorCode: 'session_locked',
         message: sessionCheck.reason,
+      };
+    }
+    if (runtimePreferencesStore.get().miniAssistantMuted) {
+      return {
+        ok: false,
+        status: 'rejected',
+        transcript: '',
+        errorCode: 'not-allowed',
+        message: 'Microphone is muted in ASTRIX background controls. Unmute to speak.',
       };
     }
     const locale = payload && typeof payload.locale === 'string' ? payload.locale : 'auto';
@@ -571,15 +740,17 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('assistant:get-shortcuts', (event) => {
-    if (!isAuthorizedSender(event)) {
-      throw new Error('Unauthorized IPC sender.');
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      throw new Error(auth.reason);
     }
     return shortcutManager.getShortcuts();
   });
 
   ipcMain.handle('assistant:update-shortcuts', (event, rawShortcuts) => {
-    if (!isAuthorizedSender(event)) {
-      throw new Error('Unauthorized IPC sender.');
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      return { ok: false, error: auth.reason };
     }
     if (!rawShortcuts || typeof rawShortcuts !== 'object' || Array.isArray(rawShortcuts)) {
       return { ok: false, error: 'Shortcuts payload must be a plain object.' };
@@ -588,8 +759,9 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('assistant:get-permissions', (event) => {
-    if (!isAuthorizedSender(event)) {
-      throw new Error('Unauthorized IPC sender.');
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      throw new Error(auth.reason);
     }
     return sessionAuth.getPermissions();
   });
@@ -602,36 +774,26 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('assistant:backend-request', async (event, payload) => {
-    if (!isAuthorizedSender(event)) {
-      return { ok: false, status: 403, networkError: false, json: { error: { code: 'FORBIDDEN', message: 'Unauthorized IPC sender.' } } };
-    }
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      return { ok: false, status: 400, networkError: false, json: { error: { code: 'INVALID_REQUEST', message: 'Invalid backend request payload.' } } };
-    }
-
-    const allowedMethods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
-    const method = typeof payload.method === 'string' ? payload.method.toUpperCase() : 'GET';
-    if (!allowedMethods.has(method)) {
-      return { ok: false, status: 400, networkError: false, json: { error: { code: 'INVALID_METHOD', message: 'Unsupported HTTP method.' } } };
-    }
-
-    const rawPath = typeof payload.pathSuffix === 'string' ? payload.pathSuffix.trim() : '';
-    const allowedPathPrefixes = ['/health', '/releases', '/auth/', '/users/', '/conversations', '/tasks', '/devices', '/planner'];
-    if (!rawPath.startsWith('/') || rawPath.includes('://') || rawPath.includes('..') || !allowedPathPrefixes.some((prefix) => rawPath.startsWith(prefix))) {
-      return { ok: false, status: 400, networkError: false, json: { error: { code: 'INVALID_PATH', message: 'Unallowlisted backend API route.' } } };
+    const check = authorizeBackendRequest({
+      senderAuthorized: isAuthorizedSender(event),
+      payload,
+      sessionAuth,
+    });
+    if (!check.allowed) {
+      return check.response;
     }
 
     const base = desktopEnvConfig.apiBaseUrl.replace(/\/+$/, '');
     const headers = { 'Content-Type': 'application/json' };
-    if (typeof payload.token === 'string' && payload.token.trim()) {
-      headers.Authorization = `Bearer ${payload.token.trim()}`;
+    if (check.token) {
+      headers.Authorization = `Bearer ${check.token}`;
     }
 
     try {
-      const response = await fetch(`${base}${rawPath}`, {
-        method,
+      const response = await fetch(`${base}${check.rawPath}`, {
+        method: check.method,
         headers,
-        body: payload.body !== undefined && method !== 'GET' ? JSON.stringify(payload.body) : undefined,
+        body: payload.body !== undefined && check.method !== 'GET' ? JSON.stringify(payload.body) : undefined,
       });
       let json = null;
       try {
@@ -755,7 +917,7 @@ function resolveWindowIconPath() {
   return candidates.find((candidate) => fs.existsSync(candidate)) || candidates[0];
 }
 
-function createMainWindow() {
+function createMainWindow({ showOnReady = true } = {}) {
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -849,7 +1011,18 @@ function createMainWindow() {
 
   window.once('ready-to-show', () => {
     console.log('[electron] Window ready-to-show');
-    window.show();
+    if (showOnReady) {
+      window.show();
+    }
+  });
+
+  window.on('close', (event) => {
+    if (backgroundManager?.shouldHideMainWindowOnClose()) {
+      console.log('[electron] Hiding main window to background tray');
+      event.preventDefault();
+      window.hide();
+      backgroundManager.createOrShowMiniWindow();
+    }
   });
 
   window.on('closed', () => {
@@ -880,15 +1053,13 @@ if (!gotSingleInstanceLock) {
   console.warn('[electron] Another instance holds the single-instance lock; quitting.');
   app.exit(0);
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine = []) => {
     console.log('[electron] second-instance event received');
-    if (!mainWindow) {
+    if (Array.isArray(commandLine) && commandLine.includes('--background-launch')) {
+      backgroundManager?.createOrShowMiniWindow();
       return;
     }
-    if (mainWindow.isMinimized()) {
-      mainWindow.restore();
-    }
-    mainWindow.focus();
+    openMainWindowFromBackground();
   });
 
   app.whenReady().then(() => {
@@ -901,25 +1072,37 @@ if (!gotSingleInstanceLock) {
     configureSecurityPolicies();
     registerIpcHandlers();
     shortcutManager.applyShortcuts();
-    createMainWindow();
+    createMainWindow({ showOnReady: !launchedInBackground });
+    backgroundManager.ensureTray();
+    backgroundManager.createOrShowMiniWindow();
     setTimeout(() => {
       nativeVoiceManager.warmUpEngine().catch(() => {});
     }, 1200);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        createMainWindow();
+        createMainWindow({ showOnReady: true });
+      } else {
+        openMainWindowFromBackground();
       }
     });
   });
 
+  app.on('before-quit', () => {
+    backgroundManager?.markQuitting();
+  });
+
   app.on('will-quit', () => {
+    backgroundManager?.dispose();
     nativeVoiceManager.dispose();
     shortcutManager.unregisterAll();
   });
 
   app.on('window-all-closed', () => {
     console.log('[electron] window-all-closed');
+    if (backgroundManager?.shouldHideMainWindowOnClose()) {
+      return;
+    }
     if (process.platform !== 'darwin') {
       app.quit();
     }

@@ -2,12 +2,14 @@ export function Sidebar({
   assistantName,
   userProfile,
   conversations,
+  persistedTasks = [],
   activeConversationId,
   isCollapsed,
   onToggleCollapse,
   onNewConversation,
   onSelectConversation,
   onDeleteConversation,
+  onInspectPersistedTask,
   onOpenSettings,
   onLogout,
 }) {
@@ -107,6 +109,37 @@ export function Sidebar({
               );
             })}
           </ul>
+
+          {persistedTasks.length > 0 && (
+            <div className="sidebar__persisted">
+              <div className="sidebar__section-label sidebar__section-label--spaced">
+                Persisted Task Runs
+              </div>
+              <ul className="history-list history-list--compact">
+                {persistedTasks.slice(0, 10).map((task) => (
+                  <li key={task.taskId} className="history-row">
+                    <button
+                      type="button"
+                      className="history-item history-item--compact"
+                      onClick={() => onInspectPersistedTask?.(task)}
+                      title={task.instruction}
+                    >
+                      <div className="history-item__top">
+                        <span className="history-item__title">{task.instruction}</span>
+                        <span className={`task-history-badge task-history-badge--${task.displayState}`}>
+                          {task.displayStatusLabel}
+                        </span>
+                      </div>
+                      <div className="history-item__preview">
+                        {task.completedSteps}/{task.totalSteps} steps ·{' '}
+                        {task.sourceMode === 'voice' ? 'Voice' : 'Command'}
+                      </div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
 

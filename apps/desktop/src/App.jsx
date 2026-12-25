@@ -5,6 +5,7 @@ import { ChatArea } from './components/ChatArea.jsx';
 import { ModeSelectionScreen } from './components/ModeSelectionScreen.jsx';
 import { SettingsModal } from './components/SettingsModal.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
+import { TaskHistoryModal } from './components/TaskHistoryModal.jsx';
 import { TopBar } from './components/TopBar.jsx';
 import { VoiceWorkspace } from './components/VoiceWorkspace.jsx';
 import {
@@ -12,8 +13,10 @@ import {
   createConversation,
   formatTime,
 } from './data/demoAssistant.js';
+import { extractConversationContext } from './data/goalEngine.js';
 import {
   buildExecutionPlan,
+  buildPlanFromAiResponse,
   sanitizeUserMessageForDisplay,
 } from './data/taskPlanner.js';
 import {
@@ -24,7 +27,12 @@ import {
 import { createApiClient } from './services/apiClient.js';
 import { executeActionSafely, inspectDesktopBridge } from './services/desktopBridge.js';
 import { getAuthClient, signOutUser, subscribeToAuthState } from './services/firebase.js';
+import { parseSpokenTranscript } from './services/voiceEngine.js';
 import { createTabChordTracker } from './utils/shortcuts.js';
+import {
+  mergeLiveTaskIntoHistory,
+  normalizeRestoredTaskList,
+} from './utils/taskHistory.js';
 import './App.css';
 
 const DEFAULT_SHORTCUTS = {
@@ -92,6 +100,8 @@ function App() {
   const [userProfile, setUserProfile] = useState(null);
   const [devices, setDevices] = useState([]);
   const [conversations, setConversations] = useState([]);
+  const [persistedTasks, setPersistedTasks] = useState([]);
+  const [inspectedTask, setInspectedTask] = useState(null);
   const [activeConversationId, setActiveConversationId] = useState(null);
   const [inputValue, setInputValue] = useState('');
   const [status, setStatus] = useState('Idle');
@@ -107,11 +117,13 @@ function App() {
   const [voiceLocale, setVoiceLocale] = useState('auto');
   const [voiceModel, setVoiceModel] = useState('base.en');
   const [voiceEngineStatus, setVoiceEngineStatus] = useState(null);
+  const [backgroundSettings, setBackgroundSettings] = useState(null);
   const [shortcuts, setShortcuts] = useState(DEFAULT_SHORTCUTS);
 
   const timersRef = useRef([]);
   const taskControlsRef = useRef(new Map());
   const activeUidRef = useRef(null);
+  const miniTriggerHandlerRef = useRef(null);
   const assistantNameDebounceRef = useRef(null);
   const assistantNameSeqRef = useRef(0);
   const preferencesSeqRef = useRef(0);
@@ -170,6 +182,8 @@ function App() {
     setUserProfile(null);
     setDevices([]);
     setConversations([]);
+    setPersistedTasks([]);
+    setInspectedTask(null);
     setActiveConversationId(null);
     setInputValue('');
     setStatus('Idle');
@@ -250,6 +264,27 @@ function App() {
         if (activeUidRef.current !== firebaseUser.uid) {
           return;
         }
+        const desktopApiForSession = typeof window !== 'undefined' ? window.desktopAPI : null;
+        if (desktopApiForSession && typeof desktopApiForSession.getBridgeStatus === 'function') {
+          try {
+            const bridgeStatus = await desktopApiForSession.getBridgeStatus();
+            if (!bridgeStatus?.sessionAuthorized) {
+              await syncElectronSession(firebaseUser);
+            }
+          } catch {
+            // Non-fatal
+          }
+        }
+        if (desktopApiForSession && typeof desktopApiForSession.getBackgroundSettings === 'function') {
+          try {
+            const bgState = await desktopApiForSession.getBackgroundSettings();
+            if (bgState && typeof bgState === 'object') {
+              setBackgroundSettings(bgState);
+            }
+          } catch {
+            // Locked or unavailable
+          }
+        }
         setUserProfile(
           authRes.profile || {
             uid: firebaseUser.uid,
@@ -320,7 +355,10 @@ function App() {
           syncElectronPermissions(enforcedPolicy);
         }
 
-        const convRes = await apiClient.listConversations();
+        const [convRes, taskRes] = await Promise.all([
+          apiClient.listConversations(),
+          apiClient.listTasks().catch(() => ({ tasks: [] })),
+        ]);
         if (activeUidRef.current !== firebaseUser.uid) {
           return;
         }
@@ -354,6 +392,14 @@ function App() {
           return;
         }
 
+        const restoredTasks = normalizeRestoredTaskList(taskRes?.tasks || []);
+        setPersistedTasks((prev) => {
+          const restoredIds = new Set(restoredTasks.map((t) => t.taskId));
+          const livePending = (Array.isArray(prev) ? prev : []).filter(
+            (t) => !restoredIds.has(t.taskId),
+          );
+          return [...livePending, ...restoredTasks].slice(0, 30);
+        });
         setConversations(convList);
         setActiveConversationId(convList[0].id);
 
@@ -405,7 +451,7 @@ function App() {
         setActiveMode(fallbackMode || 'select');
       }
     },
-    [apiClient, registerCurrentDevice, syncElectronPermissions],
+    [apiClient, registerCurrentDevice, syncElectronPermissions, syncElectronSession],
   );
 
   useEffect(() => {
@@ -486,11 +532,29 @@ function App() {
           })
         : () => {};
 
+    const unsubscribeBgState =
+      desktopApi && typeof desktopApi.onBackgroundStateChange === 'function'
+        ? desktopApi.onBackgroundStateChange((nextState) => {
+            if (nextState && typeof nextState === 'object') {
+              setBackgroundSettings(nextState);
+            }
+          })
+        : () => {};
+
+    const unsubscribeMiniListen =
+      desktopApi && typeof desktopApi.onTriggerListenFromMini === 'function'
+        ? desktopApi.onTriggerListenFromMini(() => {
+            miniTriggerHandlerRef.current?.();
+          })
+        : () => {};
+
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
       unsubscribeIpc();
+      unsubscribeBgState();
+      unsubscribeMiniListen();
     };
   }, [authStatus, switchMode]);
 
@@ -533,6 +597,11 @@ function App() {
     if (!activeUidRef.current || !taskPayload?.taskId) {
       return;
     }
+    const localSnapshot = {
+      ...taskPayload,
+      updatedAt: new Date().toISOString(),
+    };
+    setPersistedTasks((prev) => mergeLiveTaskIntoHistory(prev, localSnapshot));
     try {
       await apiClient.upsertTask(taskPayload);
     } catch {
@@ -652,6 +721,7 @@ function App() {
       setStatus('Idle');
       setExecutionStage('idle');
     } else if (
+      finalLifecycle === TASK_LIFECYCLE_STATES.PARTIALLY_COMPLETED ||
       finalLifecycle === TASK_LIFECYCLE_STATES.FAILED ||
       finalLifecycle === TASK_LIFECYCLE_STATES.CANCELLED
     ) {
@@ -690,6 +760,7 @@ function App() {
 
     if (
       finalLifecycle === TASK_LIFECYCLE_STATES.COMPLETED ||
+      finalLifecycle === TASK_LIFECYCLE_STATES.PARTIALLY_COMPLETED ||
       finalLifecycle === TASK_LIFECYCLE_STATES.FAILED ||
       finalLifecycle === TASK_LIFECYCLE_STATES.CANCELLED
     ) {
@@ -762,8 +833,28 @@ function App() {
       setExecutionStage('planning');
     }, 140);
 
-    const planTimer = setTimeout(() => {
-      const planned = buildExecutionPlan(sanitizedText);
+    const planTimer = setTimeout(async () => {
+      const conversationContext = extractConversationContext(targetConversation.messages);
+      let planned = buildExecutionPlan(sanitizedText, { context: conversationContext });
+
+      const canConsultAiPlanner =
+        (!planned ||
+          (planned.kind === 'unsupported_capability' &&
+            (!planned.missingCapabilities || planned.missingCapabilities.length === 0))) &&
+        !targetConversation.localOnly;
+
+      if (canConsultAiPlanner) {
+        try {
+          const aiRes = await apiClient.planWithAI(sanitizedText, conversationContext);
+          const aiBuilt = buildPlanFromAiResponse(aiRes, sanitizedText);
+          if (aiBuilt) {
+            planned = aiBuilt;
+          }
+        } catch {
+          // Local goal engine / capability gap notice remains authoritative fallback
+        }
+      }
+
       const replyTime = formatTime();
       const assistantMessageId = `msg-${Date.now()}-assistant`;
 
@@ -832,6 +923,17 @@ function App() {
     }, 320);
 
     timersRef.current.push(planStageTimer, planTimer);
+  }
+
+  function handleRerunPersistedTask(task) {
+    if (!task?.instruction || status === 'Thinking' || status === 'Responding') {
+      return;
+    }
+    setInspectedTask(null);
+    if (activeMode === 'select') {
+      setActiveMode('chat');
+    }
+    sendTextMessage(task.instruction);
   }
 
   function handleApproveStep(messageId, stepId) {
@@ -1332,6 +1434,31 @@ function App() {
     await signOutUser();
   }
 
+  miniTriggerHandlerRef.current = async () => {
+    if (authStatus !== 'authenticated') {
+      return;
+    }
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (!desktopApi || typeof desktopApi.startNativeVoiceCapture !== 'function') {
+      return;
+    }
+    try {
+      const captureRes = await desktopApi.startNativeVoiceCapture({
+        locale: voiceLocale,
+        model: voiceModel,
+        engineMode: 'whisper',
+      });
+      if (captureRes?.ok && typeof captureRes.transcript === 'string' && captureRes.transcript.trim()) {
+        const parsed = parseSpokenTranscript(captureRes.transcript, { wakeWordRequired: false });
+        if (!parsed.ignored && parsed.commandText) {
+          sendTextMessage(parsed.commandText);
+        }
+      }
+    } catch {
+      // Errors surface through native voice phase state on Mini Assistant & Voice Workspace
+    }
+  };
+
   if (authStatus === 'loading') {
     return (
       <div className="auth-loading">
@@ -1365,6 +1492,7 @@ function App() {
       wakeWordEnabled={wakeWordEnabled}
       voiceModel={voiceModel}
       voiceEngineStatus={voiceEngineStatus}
+      backgroundSettings={backgroundSettings}
       shortcuts={shortcuts}
       onClose={() => setIsSettingsOpen(false)}
       onSaveProfile={handleSaveProfile}
@@ -1381,6 +1509,14 @@ function App() {
       onToggleWakeWord={handleToggleWakeWord}
       onChangeVoiceModel={handleChangeVoiceModel}
       onSetupWhisper={handleSetupWhisper}
+      onUpdateBackgroundSettings={async (patch) => {
+        const api = typeof window !== 'undefined' ? window.desktopAPI : null;
+        if (!api || typeof api.updateBackgroundSettings !== 'function') return;
+        const res = await api.updateBackgroundSettings(patch);
+        if (res?.state) {
+          setBackgroundSettings(res.state);
+        }
+      }}
       onSaveShortcuts={handleSaveShortcuts}
       onClearChat={handleClearChat}
       onLogout={handleLogout}
@@ -1447,12 +1583,14 @@ function App() {
         assistantName={effectiveAssistantName}
         userProfile={userProfile}
         conversations={conversations}
+        persistedTasks={persistedTasks}
         activeConversationId={activeConversation?.id}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
         onNewConversation={handleNewConversation}
         onSelectConversation={handleSelectConversation}
         onDeleteConversation={handleDeleteConversation}
+        onInspectPersistedTask={(task) => setInspectedTask(task)}
         onOpenSettings={() => setIsSettingsOpen(true)}
         onLogout={handleLogout}
       />
@@ -1515,6 +1653,12 @@ function App() {
       </div>
 
       {settingsModalElement}
+      <TaskHistoryModal
+        task={inspectedTask}
+        isBusy={status === 'Thinking' || status === 'Responding'}
+        onClose={() => setInspectedTask(null)}
+        onRerunTask={handleRerunPersistedTask}
+      />
     </div>
   );
 }

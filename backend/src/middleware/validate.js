@@ -162,7 +162,7 @@ function validatePreferencesUpdate(body) {
     if (!isPlainObject(body.voiceSettings)) {
       throw new ApiError(400, 'INVALID_PREFERENCES', 'voiceSettings must be an object.');
     }
-    sanitized.voiceSettings = {
+    const nextVoice = {
       enabled: Boolean(body.voiceSettings.enabled),
       wakeWordEnabled: Boolean(body.voiceSettings.wakeWordEnabled),
       preferredLocale:
@@ -170,6 +170,22 @@ function validatePreferencesUpdate(body) {
           ? body.voiceSettings.preferredLocale.trim().slice(0, 20)
           : 'en-US',
     };
+
+    if (body.voiceSettings.whisperModel !== undefined) {
+      if (
+        body.voiceSettings.whisperModel !== 'base.en' &&
+        body.voiceSettings.whisperModel !== 'small.en'
+      ) {
+        throw new ApiError(
+          400,
+          'INVALID_PREFERENCES',
+          'voiceSettings.whisperModel must be "base.en" or "small.en".',
+        );
+      }
+      nextVoice.whisperModel = body.voiceSettings.whisperModel;
+    }
+
+    sanitized.voiceSettings = nextVoice;
   }
 
   if (body.interfaceSettings !== undefined) {
@@ -383,6 +399,7 @@ const TASK_LIFECYCLE_STATES = new Set([
   'paused',
   'resuming',
   'completed',
+  'partially_completed',
   'failed',
   'cancelled',
 ]);

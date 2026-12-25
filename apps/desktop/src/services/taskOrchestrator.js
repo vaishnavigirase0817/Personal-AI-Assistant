@@ -9,6 +9,7 @@ export const TASK_LIFECYCLE_STATES = {
   PAUSED: 'paused',
   RESUMING: 'resuming',
   COMPLETED: 'completed',
+  PARTIALLY_COMPLETED: 'partially_completed',
   FAILED: 'failed',
   CANCELLED: 'cancelled',
 };
@@ -29,6 +30,11 @@ export function summarizeOrchestratedPlan(plan, lifecycleState = TASK_LIFECYCLE_
   }
   if (awaiting) {
     return `Paused at step "${awaiting.label}" for your explicit confirmation.`;
+  }
+  if (lifecycleState === TASK_LIFECYCLE_STATES.PARTIALLY_COMPLETED && failed) {
+    return `Partially completed (${executed.length}/${steps.length} steps succeeded). "${failed.label}" stopped at: ${
+      failed.result?.message || failed.status
+    }`;
   }
   if (failed) {
     return `Task stopped (${executed.length}/${steps.length} steps succeeded). "${failed.label}" reported: ${
@@ -313,6 +319,159 @@ export async function runOrchestratedPlan({
       });
     }
 
+    // Dynamic runtime bindings for discovery, file search, and workspace inspection steps
+    if (step.actionId === 'discover_applications' && finalResult?.ok) {
+      const apps = Array.isArray(finalResult.details?.apps) ? finalResult.details.apps : [];
+      workingPlan.steps = workingPlan.steps.map((candidate) => {
+        if (
+          candidate.status === 'pending' &&
+          candidate.bindFromStep?.sourceStepId === step.stepId &&
+          candidate.bindFromStep?.kind === 'discovered_app'
+        ) {
+          if (apps.length === 0) {
+            return candidate;
+          }
+          const top = apps[0];
+          return {
+            ...candidate,
+            targetDisplay: `${top.name} (${top.source})`,
+            params: {
+              ...candidate.params,
+              appQuery: top.name,
+              source: top.source || candidate.params.source || 'all',
+              ...(top.shortcutPath ? { shortcutPath: top.shortcutPath } : {}),
+              ...(!top.shortcutPath && top.executablePath ? { executablePath: top.executablePath } : {}),
+              ...(!top.shortcutPath && !top.executablePath && top.appUserModelId ? { appUserModelId: top.appUserModelId } : {}),
+            },
+          };
+        }
+        return candidate;
+      });
+    }
+
+    if (step.actionId === 'search_files' && finalResult?.ok) {
+      const matches = Array.isArray(finalResult.details?.matches) ? finalResult.details.matches : [];
+      workingPlan.steps = workingPlan.steps.map((candidate) => {
+        if (candidate.status === 'pending' && candidate.bindFromStep?.sourceStepId === step.stepId) {
+          if (matches.length === 0) {
+            return {
+              ...candidate,
+              status: 'blocked',
+              result: {
+                ok: false,
+                status: 'blocked',
+                message: `No matching ${candidate.bindFromStep.expectedType || 'file or folder'} was found to continue "${candidate.label}".`,
+              },
+            };
+          }
+          const top = matches[0];
+          if (candidate.actionId === 'rename_path' || candidate.actionId === 'open_file') {
+            return {
+              ...candidate,
+              targetDisplay: top.fullPath,
+              params: {
+                ...(candidate.params.newName ? { newName: candidate.params.newName } : {}),
+                ...(candidate.params.overwrite !== undefined ? { overwrite: candidate.params.overwrite } : {}),
+                ...(candidate.params.appId ? { appId: candidate.params.appId } : {}),
+                targetPath: top.fullPath,
+              },
+            };
+          }
+          if (candidate.actionId === 'move_path' || candidate.actionId === 'copy_path') {
+            const { sourceRootId: _sr, sourceRelativePath: _srel, ...rest } = candidate.params;
+            return {
+              ...candidate,
+              targetDisplay: `${top.name} -> ${candidate.params.destRootId}/${candidate.params.destRelativePath}`,
+              params: {
+                ...rest,
+                sourcePath: top.fullPath,
+                destRelativePath: candidate.params.destRelativePath || top.name,
+              },
+            };
+          }
+          if (candidate.actionId === 'inspect_delete_target' || candidate.actionId === 'delete_path') {
+            return {
+              ...candidate,
+              targetDisplay: top.fullPath,
+              params: {
+                ...candidate.params,
+                targetPath: top.fullPath,
+                expectedType: top.type === 'folder' ? 'folder' : 'file',
+              },
+            };
+          }
+          if (candidate.actionId === 'inspect_workspace_project' || candidate.actionId === 'open_in_vscode' || candidate.actionId === 'run_workspace_program') {
+            return {
+              ...candidate,
+              targetDisplay: `${top.rootId}/${top.relativePath}`,
+              params: {
+                ...candidate.params,
+                rootId: top.rootId,
+                workspaceRelativePath: top.relativePath,
+              },
+            };
+          }
+        }
+        return candidate;
+      });
+    }
+
+    if (step.actionId === 'inspect_workspace_project' && finalResult?.ok) {
+      const files = Array.isArray(finalResult.details?.files) ? finalResult.details.files : [];
+      const scripts = finalResult.details?.scripts || {};
+      workingPlan.steps = workingPlan.steps.map((candidate) => {
+        if (
+          candidate.status === 'pending' &&
+          candidate.actionId === 'run_workspace_program' &&
+          candidate.bindFromStep?.sourceStepId === step.stepId
+        ) {
+          let chosenRunner = candidate.params.runner;
+          let entryFile = candidate.params.entryFile || '';
+          if (scripts.test && (!candidate.params.runner || candidate.params.runner === 'auto')) {
+            chosenRunner = 'npm_test';
+            entryFile = '';
+          } else if (scripts.build && candidate.params.runner === 'npm_build') {
+            chosenRunner = 'npm_build';
+          } else if (!scripts.test && !entryFile) {
+            const javaFile = files.find((f) => f.endsWith('.java'));
+            const pyFile = files.find((f) => f.endsWith('.py'));
+            const jsFile = files.find((f) => f.endsWith('.js') || f.endsWith('.mjs'));
+            if (javaFile) {
+              chosenRunner = 'java_run';
+              entryFile = javaFile;
+            } else if (pyFile) {
+              chosenRunner = 'python_run';
+              entryFile = pyFile;
+            } else if (jsFile) {
+              chosenRunner = 'node_run';
+              entryFile = jsFile;
+            }
+          }
+          if (!chosenRunner || chosenRunner === 'auto') {
+            return {
+              ...candidate,
+              status: 'blocked',
+              result: {
+                ok: false,
+                status: 'blocked',
+                message: 'No runnable npm test script, Java, Python, or Node entry file was found in this project.',
+              },
+            };
+          }
+          return {
+            ...candidate,
+            label: `Run ${chosenRunner}${entryFile ? ` (${entryFile})` : ''}`,
+            params: {
+              ...candidate.params,
+              runner: chosenRunner,
+              ...(entryFile ? { entryFile } : {}),
+            },
+          };
+        }
+        return candidate;
+      });
+    }
+
     emitUpdate(TASK_LIFECYCLE_STATES.RUNNING, { currentStepLabel: step.label });
   }
 
@@ -427,6 +586,7 @@ export async function runOrchestratedPlan({
     }
   }
 
+  const executedTotal = workingPlan.steps.filter((s) => s.status === 'executed').length;
   const failedAny = workingPlan.steps.some(
     (s) =>
       s.status === 'error' ||
@@ -435,10 +595,16 @@ export async function runOrchestratedPlan({
       s.status === 'blocked',
   );
   const finalState = failedAny
-    ? TASK_LIFECYCLE_STATES.FAILED
+    ? executedTotal > 0
+      ? TASK_LIFECYCLE_STATES.PARTIALLY_COMPLETED
+      : TASK_LIFECYCLE_STATES.FAILED
     : TASK_LIFECYCLE_STATES.COMPLETED;
   emitUpdate(finalState, {
-    currentStepLabel: failedAny ? 'Failed' : 'Completed',
+    currentStepLabel: failedAny
+      ? executedTotal > 0
+        ? 'Partially Completed'
+        : 'Failed'
+      : 'Completed',
   });
   return workingPlan;
 }

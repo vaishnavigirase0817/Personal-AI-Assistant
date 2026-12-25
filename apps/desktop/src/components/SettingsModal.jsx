@@ -13,6 +13,7 @@ export function SettingsModal({
   wakeWordEnabled,
   voiceModel = 'base.en',
   voiceEngineStatus = null,
+  backgroundSettings = null,
   shortcuts,
   onClose,
   onSaveProfile,
@@ -26,6 +27,7 @@ export function SettingsModal({
   onToggleWakeWord,
   onChangeVoiceModel,
   onSetupWhisper,
+  onUpdateBackgroundSettings,
   onSaveShortcuts,
   onClearChat,
   onLogout,
@@ -336,6 +338,112 @@ export function SettingsModal({
                   )}
                 </div>
               </form>
+
+              {desktopInfo && backgroundSettings && (
+                <div className="setting-field">
+                  <span className="setting-field__label">
+                    Background Assistant &amp; Windows Auto-Start
+                  </span>
+                  <span className="setting-field__hint">
+                    Keep ASTRIX reachable from the Windows tray and floating Mini Assistant when
+                    closing the main window. Always-on wake-word monitoring activates in Stage 3;
+                    tray, mute, pause, and Mini mic capture operate locally right now.
+                  </span>
+
+                  <label className="setting-toggle">
+                    <div>
+                      <span className="setting-field__label">Keep Running When Main Window Closes</span>
+                      <span className="setting-field__hint">
+                        Closing the main window hides it to the system tray instead of quitting.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(backgroundSettings.backgroundAssistantEnabled)}
+                      onChange={(e) =>
+                        onUpdateBackgroundSettings?.({
+                          backgroundAssistantEnabled: Boolean(e.target.checked),
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="setting-toggle">
+                    <div>
+                      <span className="setting-field__label">Show Floating Mini Assistant</span>
+                      <span className="setting-field__hint">
+                        Displays the compact draggable white pill above other desktop apps.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(backgroundSettings.miniAssistantVisible)}
+                      onChange={(e) =>
+                        onUpdateBackgroundSettings?.({
+                          miniAssistantVisible: Boolean(e.target.checked),
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="setting-toggle">
+                    <div>
+                      <span className="setting-field__label">
+                        Start ASTRIX Automatically at Windows Sign-in (Opt-in)
+                      </span>
+                      <span className="setting-field__hint">
+                        Uses standard Windows login items to launch ASTRIX silently in the tray at
+                        sign-in.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(backgroundSettings.autoStartAtLogin)}
+                      onChange={(e) =>
+                        onUpdateBackgroundSettings?.({
+                          autoStartAtLogin: Boolean(e.target.checked),
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="setting-toggle">
+                    <div>
+                      <span className="setting-field__label">Pause Listening</span>
+                      <span className="setting-field__hint">
+                        Pauses standby state on the Mini Assistant and Tray.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(backgroundSettings.paused)}
+                      onChange={(e) =>
+                        onUpdateBackgroundSettings?.({
+                          miniAssistantPaused: Boolean(e.target.checked),
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label className="setting-toggle">
+                    <div>
+                      <span className="setting-field__label">Mute Microphone</span>
+                      <span className="setting-field__hint">
+                        Immediately blocks desktop voice capture until unmuted.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(backgroundSettings.muted)}
+                      onChange={(e) =>
+                        onUpdateBackgroundSettings?.({
+                          miniAssistantMuted: Boolean(e.target.checked),
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              )}
             </>
           )}
 

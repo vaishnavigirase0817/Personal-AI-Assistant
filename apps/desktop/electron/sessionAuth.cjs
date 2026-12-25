@@ -12,12 +12,18 @@ const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
 function decodeBase64UrlJson(segment) {
+  if (typeof segment !== 'string' || !/^[A-Za-z0-9_-]+$/.test(segment)) {
+    throw new Error('Malformed base64url segment.');
+  }
   const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
   return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
 }
 
 function decodeBase64UrlBuffer(segment) {
+  if (typeof segment !== 'string' || !/^[A-Za-z0-9_-]+$/.test(segment)) {
+    throw new Error('Malformed base64url segment.');
+  }
   const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
   const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
   return Buffer.from(padded, 'base64');
@@ -100,11 +106,19 @@ function createSessionAuthManager({
     return { valid: true, uid, expiresAtMs: payload.exp * 1000 };
   }
 
-  async function verifySignatureWithGoogleCerts(idToken) {
-    const parts = idToken.split('.');
-    if (parts.length !== 3) {
-      return { verified: false, error: 'Malformed JWT structure.' };
+  function validateJwtStructureAndClaims(idToken) {
+    if (typeof idToken !== 'string') {
+      return { valid: false, error: 'A valid Firebase ID token is required to unlock device IPC.' };
     }
+    const trimmed = idToken.trim();
+    if (!trimmed || trimmed.length > 8192) {
+      return { valid: false, error: 'A valid Firebase ID token is required to unlock device IPC.' };
+    }
+    const parts = trimmed.split('.');
+    if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) {
+      return { valid: false, error: 'Malformed JWT structure.' };
+    }
+
     const [headerB64, payloadB64, sigB64] = parts;
     let header;
     let payload;
@@ -112,23 +126,55 @@ function createSessionAuthManager({
       header = decodeBase64UrlJson(headerB64);
       payload = decodeBase64UrlJson(payloadB64);
     } catch {
-      return { verified: false, error: 'Unable to decode token header or payload.' };
+      return { valid: false, error: 'Unable to decode token header or payload.' };
     }
 
-    if (header?.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
-      return { verified: false, error: 'Token algorithm or key identifier is unsupported.' };
+    if (!header || typeof header !== 'object' || Array.isArray(header)) {
+      return { valid: false, error: 'Token header must be a JSON object.' };
+    }
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { valid: false, error: 'Token payload must be a JSON object.' };
+    }
+    if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid.trim()) {
+      return { valid: false, error: 'Token algorithm or key identifier is unsupported.' };
     }
 
     const claims = validateJwtClaims(payload);
     if (!claims.valid) {
-      return { verified: false, error: claims.error };
+      return { valid: false, error: claims.error };
     }
+
+    return {
+      valid: true,
+      trimmed,
+      headerB64,
+      payloadB64,
+      sigB64,
+      header,
+      payload,
+      claims,
+    };
+  }
+
+  async function verifySignatureWithGoogleCerts(parsedJwt) {
+    const { headerB64, payloadB64, sigB64, header, payload, claims } = parsedJwt;
 
     try {
       const certs = await fetchGoogleCerts();
-      const certPem = certs && typeof certs === 'object' ? certs[header.kid] : null;
+      if (!certs || typeof certs !== 'object') {
+        return {
+          verified: false,
+          canFallbackToBackend: true,
+          error: 'Signing certificates are unavailable for local verification.',
+        };
+      }
+      const certPem = certs[header.kid];
       if (!certPem) {
-        return { verified: false, error: 'Signing certificate for token kid was not found.' };
+        return {
+          verified: false,
+          canFallbackToBackend: false,
+          error: 'Signing certificate for token kid was not found.',
+        };
       }
 
       const verifier = crypto.createVerify('RSA-SHA256');
@@ -136,7 +182,11 @@ function createSessionAuthManager({
       verifier.end();
       const signature = decodeBase64UrlBuffer(sigB64);
       if (!verifier.verify(certPem, signature)) {
-        return { verified: false, error: 'Token cryptographic signature verification failed.' };
+        return {
+          verified: false,
+          canFallbackToBackend: false,
+          error: 'Token cryptographic signature verification failed.',
+        };
       }
 
       return {
@@ -147,21 +197,26 @@ function createSessionAuthManager({
         verifiedVia: 'firebase_x509',
       };
     } catch (error) {
-      return { verified: false, error: error.message || 'Certificate verification failed.' };
+      return {
+        verified: false,
+        canFallbackToBackend: true,
+        error: error.message || 'Certificate verification failed.',
+      };
     }
   }
 
-  async function verifyWithBackend(idToken) {
+  async function verifyWithBackend(parsedJwt) {
     if (!backendApiBaseUrl || typeof fetchFn !== 'function') {
       return { verified: false, error: 'Backend verification URL is unavailable.' };
     }
+    const { trimmed, payload, claims } = parsedJwt;
     try {
       const cleanBase = backendApiBaseUrl.replace(/\/+$/, '');
       const response = await fetchFn(`${cleanBase}/auth/verify`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
+          Authorization: `Bearer ${trimmed}`,
         },
       });
       if (!response.ok) {
@@ -169,28 +224,15 @@ function createSessionAuthManager({
       }
       const json = await response.json();
       const uid = json?.profile?.uid;
-      if (!json?.ok || typeof uid !== 'string' || !uid) {
-        return { verified: false, error: 'Backend verification response did not return a verified uid.' };
-      }
-
-      const parts = idToken.split('.');
-      let expiresAtMs = nowFn() + 55 * 60 * 1000;
-      if (parts.length === 3) {
-        try {
-          const payload = decodeBase64UrlJson(parts[1]);
-          if (typeof payload.exp === 'number' && Number.isFinite(payload.exp)) {
-            expiresAtMs = payload.exp * 1000;
-          }
-        } catch {
-          // Keep bounded fallback expiry if backend returned verified opaque test token
-        }
+      if (!json?.ok || typeof uid !== 'string' || !uid || uid !== claims.uid) {
+        return { verified: false, error: 'Backend verification response did not return a matching uid.' };
       }
 
       return {
         verified: true,
         uid,
-        email: typeof json.profile.email === 'string' ? json.profile.email : '',
-        expiresAtMs,
+        email: typeof json.profile.email === 'string' ? json.profile.email : (typeof payload.email === 'string' ? payload.email : ''),
+        expiresAtMs: claims.expiresAtMs,
         verifiedVia: 'backend_api',
       };
     } catch (error) {
@@ -199,15 +241,18 @@ function createSessionAuthManager({
   }
 
   async function authorizeWithIdToken(idToken) {
-    if (typeof idToken !== 'string' || !idToken.trim() || idToken.length > 8192) {
+    const parsedJwt = validateJwtStructureAndClaims(idToken);
+    if (!parsedJwt.valid) {
       resetSessionState();
-      return { ok: false, error: 'A valid Firebase ID token is required to unlock device IPC.' };
+      return {
+        ok: false,
+        error: parsedJwt.error || 'A valid Firebase ID token is required to unlock device IPC.',
+      };
     }
 
-    const trimmed = idToken.trim();
-    let result = await verifySignatureWithGoogleCerts(trimmed);
-    if (!result.verified) {
-      result = await verifyWithBackend(trimmed);
+    let result = await verifySignatureWithGoogleCerts(parsedJwt);
+    if (!result.verified && result.canFallbackToBackend) {
+      result = await verifyWithBackend(parsedJwt);
     }
 
     if (!result.verified) {

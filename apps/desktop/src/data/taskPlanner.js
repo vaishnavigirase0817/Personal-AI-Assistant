@@ -25,6 +25,42 @@ const KNOWN_SITE_URLS = {
   gmail: 'https://mail.google.com',
 };
 
+const PLACEHOLDER_URL_HOSTS = new Set([
+  'example.com',
+  'www.example.com',
+  'example.org',
+  'www.example.org',
+  'example.net',
+  'www.example.net',
+  'example.edu',
+  'www.example.edu',
+  'your-domain.com',
+  'yourdomain.com',
+  'placeholder.com',
+  'sample.com',
+  'website.com',
+  'site.com',
+  'test.com',
+]);
+
+function isPlaceholderUrlClient(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    return (
+      PLACEHOLDER_URL_HOSTS.has(host) ||
+      host === 'example' ||
+      host.endsWith('.example') ||
+      host.endsWith('.example.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 const APP_KEYWORDS = {
   vscode: ['vs code', 'vscode', 'visual studio code'],
   antigravity: ['antigravity', 'antigravity ide'],
@@ -91,6 +127,7 @@ function createStep({
   label,
   params,
   dependsOn = [],
+  bindFromStep = null,
   summary = '',
   targetDisplay = '',
   involvesMoneyOverride = null,
@@ -109,6 +146,7 @@ function createStep({
     targetDisplay: targetDisplay || label,
     params,
     dependsOn,
+    ...(bindFromStep ? { bindFromStep } : {}),
     riskLevel: requiresConfirmationOverride ? 'high' : contract.riskLevel,
     permissionLevel: contract.permissionLevel,
     permissionCategory: categoryOverride || contract.permissionCategory,
@@ -180,21 +218,21 @@ function detectAuthTargetId(text) {
 
 function extractFolderCreationName(text) {
   const namedAfterFolder = text.match(
-    /(?:create|make|new)\s+(?:a\s+)?folder\s+(?:named|called)\s*["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:in|inside|on|and|then|$)|$)/i,
+    /(?:create|make|new)\s+(?:a\s+)?(?:project\s+)?folder\s+(?:named|called)\s*["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:in|inside|on|and|then|$)|$)/i,
   );
   if (namedAfterFolder && namedAfterFolder[1]) {
     return namedAfterFolder[1].trim();
   }
 
   const namedAfterRoot = text.match(
-    /(?:create|make|new)\s+(?:a\s+)?folder\s+(?:in|inside|on)\s+(?:my\s+)?(?:documents|desktop|downloads)\s+(?:named|called)\s*["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:and|then|$)|$)/i,
+    /(?:create|make|new)\s+(?:a\s+)?(?:project\s+)?folder\s+(?:in|inside|on)\s+(?:my\s+)?(?:documents|desktop|downloads)\s+(?:named|called)\s*["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:and|then|$)|$)/i,
   );
   if (namedAfterRoot && namedAfterRoot[1]) {
     return namedAfterRoot[1].trim();
   }
 
   const unnamedMatch = text.match(
-    /(?:create|make|new)\s+(?:a\s+)?folder\s+(?!in\b|inside\b|on\b)["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:in|inside|on|and|then|$)|$)/i,
+    /(?:create|make|new)\s+(?:a\s+)?(?:project\s+)?folder\s+(?!in\b|inside\b|on\b)["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:in|inside|on|and|then|$)|$)/i,
   );
   if (unnamedMatch && unnamedMatch[1]) {
     return unnamedMatch[1].trim();
@@ -246,17 +284,15 @@ function classifyUrlForUiPreview(urlString) {
 
 function detectUnsupportedIntent(text) {
   const lower = text.toLowerCase();
-  if (/\b(powershell|cmd\.exe|command prompt|bash|terminal command|shell command)\b/.test(lower)) {
+  const withoutGitBash = lower.replace(/\bgit\s+bash\b/gi, 'gitbash');
+  if (/\b(powershell|cmd\.exe|command prompt|terminal command|shell command)\b/.test(withoutGitBash)) {
     return 'Arbitrary PowerShell or shell command execution is blocked by the security policy.';
   }
-  if (/\b(send\s+(?:an?\s+)?email|send\s+(?:a\s+)?message)\b/.test(lower)) {
-    return 'Email and messaging require explicit confirmation and external integrations that are not connected yet.';
+  if (/\binstall\b|\bmsiexec\b|\bwinget\b|\buac\b|\badministrator privileges?\b/.test(lower)) {
+    return 'Software installation and Windows privilege elevation are blocked by security policy.';
   }
-  if (/\binstall\b/.test(lower)) {
-    return 'Software installation is a high-impact action and is not enabled in this local Windows agent.';
-  }
-  if (/\b(dark mode|light mode|registry|system settings|wifi|bluetooth|shutdown|restart)\b/.test(lower)) {
-    return 'Modifying sensitive Windows system settings is not enabled as an allowlisted action.';
+  if (/\b(dark mode|light mode|registry|system settings|wifi|bluetooth|firewall|shutdown|restart pc)\b/.test(lower)) {
+    return 'Modifying sensitive Windows OS settings, firewall, or registry is not enabled by security policy.';
   }
   if (/[a-zA-Z]:\\windows|system32|\.\.[\\/]/.test(lower)) {
     return 'System directories and path traversal outside authorized user roots (Documents, Desktop, Downloads) are strictly blocked.';
@@ -264,7 +300,624 @@ function detectUnsupportedIntent(text) {
   return null;
 }
 
-function buildSingleExecutionPlan(rawInput) {
+const MESSAGING_APPS_KEYWORDS = {
+  whatsapp: ['whatsapp', 'whats app'],
+  telegram: ['telegram'],
+  teams: ['microsoft teams', 'ms teams', 'teams'],
+  slack: ['slack'],
+  gmail: ['gmail'],
+  outlook: ['outlook'],
+  discord: ['discord'],
+};
+
+function detectMessagingAppId(text) {
+  const lower = text.toLowerCase();
+  for (const [id, kws] of Object.entries(MESSAGING_APPS_KEYWORDS)) {
+    if (kws.some((kw) => new RegExp(`\\b${kw.replace(/\s+/g, '\\s+')}\\b`, 'i').test(lower))) {
+      return id;
+    }
+  }
+  return null;
+}
+
+function buildWindowManagementPlan(text, context) {
+  const lower = text.toLowerCase();
+  const opMatch = lower.match(
+    /\b(minimize|minimise|maximize|maximise|restore|focus|switch\s+to|bring\s+up|close|move|resize)\b/i,
+  );
+  if (!opMatch || /\b(?:delete|remove|file|folder|tab)\b/i.test(lower)) {
+    return null;
+  }
+  const rawOp = opMatch[1].toLowerCase();
+  const operation =
+    rawOp === 'minimise'
+      ? 'minimize'
+      : rawOp === 'maximise'
+        ? 'maximize'
+        : rawOp === 'switch to' || rawOp === 'bring up'
+          ? 'focus'
+          : rawOp;
+
+  let appId = detectAppId(text) || detectMessagingAppId(text);
+  let targetTitle = '';
+  if (!appId) {
+    if (/\b(?:it|this\s+window|that\s+window|the\s+app|that\s+app)\b/i.test(lower) && context?.lastApp) {
+      appId = detectAppId(context.lastApp) || null;
+      if (!appId) targetTitle = context.lastApp;
+    } else {
+      const afterOp = text.replace(
+        /^.*?\b(?:minimize|minimise|maximize|maximise|restore|focus|switch\s+to|bring\s+up|close|move|resize)\s+(?:the\s+)?(?:window\s+(?:for|of)\s+)?/i,
+        '',
+      );
+      const cleanedTarget = afterOp
+        .replace(/\b(?:window|app|application|please|to\s+\d+.*)$/i, '')
+        .trim();
+      if (cleanedTarget && !/^(?:it|this|that)$/i.test(cleanedTarget)) {
+        targetTitle = cleanedTarget;
+      }
+    }
+  }
+
+  if (!appId && !targetTitle) {
+    return null;
+  }
+
+  const params = {
+    operation,
+    ...(appId ? { appId } : { titleContains: targetTitle }),
+  };
+
+  if (operation === 'move') {
+    const coordMatch = text.match(/(\d{1,4})\s*,\s*(\d{1,4})/);
+    if (!coordMatch) {
+      return {
+        kind: 'clarification',
+        title: 'Window Coordinates Needed',
+        summary: 'Please provide target X, Y coordinates (e.g., "Move Notepad to 100, 120").',
+        steps: [],
+      };
+    }
+    params.x = Number(coordMatch[1]);
+    params.y = Number(coordMatch[2]);
+  } else if (operation === 'resize') {
+    const sizeMatch = text.match(/(\d{3,4})\s*[x×,]\s*(\d{3,4})/i);
+    if (!sizeMatch) {
+      return {
+        kind: 'clarification',
+        title: 'Window Dimensions Needed',
+        summary: 'Please provide target Width x Height (e.g., "Resize Notepad to 1000x700").',
+        steps: [],
+      };
+    }
+    params.width = Number(sizeMatch[1]);
+    params.height = Number(sizeMatch[2]);
+  }
+
+  const labelTarget = appId
+    ? ACTION_CONTRACTS.open_app.allowedApps[appId]?.label || appId
+    : targetTitle;
+
+  return {
+    kind: 'plan',
+    title: `${operation.charAt(0).toUpperCase() + operation.slice(1)} ${labelTarget}`,
+    summary: `Managing "${labelTarget}" window (${operation}) and verifying updated state.`,
+    goalAnalysis: buildGoalMetadata({
+      originalInstruction: text,
+      goalSummary: `${operation} ${labelTarget} window and verify state.`,
+      requiredCapabilities: ['application_control'],
+      executionMode: 'single_action',
+      targetApp: labelTarget,
+    }),
+    steps: [
+      createStep({
+        stepId: 'step-1',
+        actionId: 'manage_window',
+        label: `${operation.charAt(0).toUpperCase() + operation.slice(1)} ${labelTarget} window`,
+        params,
+        targetDisplay: labelTarget,
+      }),
+    ],
+  };
+}
+
+function buildMessagingWorkflowPlan(text) {
+  const lower = text.toLowerCase();
+  const hasMessageIntent =
+    /\b(?:prepare|draft|compose|write|send)\s+(?:a\s+|an\s+|this\s+)?(?:message|text|dm|email|mail)\b/i.test(
+      lower,
+    ) || /\b(?:message|text|dm)\s+[A-Za-z0-9._@-]+\s+(?:on|via|using|saying)\b/i.test(lower);
+  if (!hasMessageIntent) {
+    return null;
+  }
+
+  const detectedApp = detectMessagingAppId(text);
+  const emailMention = /\b(?:email|mail|gmail|outlook)\b/i.test(lower);
+  const appId = detectedApp || (emailMention ? 'gmail' : 'whatsapp');
+  const wantsSend =
+    /\bsend\b/i.test(lower) &&
+    !/\b(?:prepare|draft|do\s+not\s+send|don't\s+send|only\s+prepare)\b/i.test(lower);
+
+  const recipientMatch =
+    text.match(/\bto\s+["']?([A-Za-z0-9_.@+-]{2,60})["']?(?=\s+(?:on|via|using|saying|about|with|that|$))/i) ||
+    text.match(/\b(?:message|text|dm)\s+["']?([A-Za-z0-9_.@+-]{2,60})["']?(?=\s+(?:on|via|using|saying|with|$))/i);
+  const recipient = recipientMatch?.[1]?.trim() || '';
+
+  if (!recipient) {
+    return {
+      kind: 'clarification',
+      title: 'Recipient Needed for Message',
+      summary: `Please specify who you want to message on ${appId} (e.g., "Open WhatsApp and prepare a message to Keshav saying I am on my way").`,
+      steps: [],
+    };
+  }
+
+  const msgContentMatch =
+    text.match(/\b(?:saying|message\s+is|text\s+is|body)\s*[:,-]?\s*["']?(.+?)["']?$/i) ||
+    text.match(/\babout\s+["']?(.+?)["']?$/i);
+  const messageText = msgContentMatch?.[1]?.trim() || '';
+  if (wantsSend && !messageText) {
+    return {
+      kind: 'clarification',
+      title: 'Message Content Needed Before Sending',
+      summary: `Please specify the message you want to prepare for ${recipient} via ${appId}.`,
+      steps: [],
+    };
+  }
+
+  const steps = [
+    createStep({
+      stepId: 'step-1',
+      actionId: 'prepare_message',
+      label: `Open ${appId} & prepare draft for ${recipient}`,
+      params: {
+        appId,
+        recipient,
+        ...(messageText ? { messageText } : {}),
+      },
+      targetDisplay: `${appId} -> ${recipient}`,
+      summary: `Open ${appId} and stage message draft for ${recipient} without sending.`,
+    }),
+  ];
+
+  if (wantsSend) {
+    steps.push(
+      createStep({
+        stepId: 'step-2',
+        actionId: 'send_external_message',
+        label: `Send message to ${recipient} via ${appId}`,
+        params: {
+          appId,
+          recipient,
+          messageText,
+        },
+        dependsOn: ['step-1'],
+        targetDisplay: `${appId} -> ${recipient}: "${messageText.slice(0, 60)}"`,
+        summary: `Explicit approval required before sending message to ${recipient} via ${appId}.`,
+      }),
+    );
+  }
+
+  return {
+    kind: 'plan',
+    title: wantsSend ? `Message ${recipient} (${appId})` : `Prepare Message (${appId})`,
+    summary: wantsSend
+      ? `Prepared draft for ${recipient} in ${appId}; explicit confirmation required before sending.`
+      : `Opening ${appId} and staging a message draft for ${recipient} without sending.`,
+    goalAnalysis: buildGoalMetadata({
+      originalInstruction: text,
+      goalSummary: `Open ${appId}, stage draft for ${recipient}${wantsSend ? ', and request confirmation to send' : ''}.`,
+      requiredCapabilities: ['external_messaging'],
+      executionMode: wantsSend ? 'multi_step_workflow' : 'single_action',
+      targetApp: appId,
+    }),
+    steps,
+  };
+}
+
+function buildInputControlPlan(text, context) {
+  const lower = text.toLowerCase();
+
+  // Keyboard type or shortcut
+  const pressMatch = text.match(/\bpress\s+(?:keys?\s+|shortcut\s+)?["']?([A-Za-z0-9_+ -]{2,32})["']?$/i);
+  if (pressMatch?.[1]) {
+    const keys = pressMatch[1].trim().replace(/\s+/g, '+');
+    const targetApp = detectAppId(text);
+    const procFilter = targetApp ? { processName: targetApp === 'vscode' ? 'Code' : targetApp } : context?.lastApp ? { titleContains: context.lastApp } : {};
+    return {
+      kind: 'plan',
+      title: `Press ${keys.toUpperCase()}`,
+      summary: `Sending keyboard shortcut ${keys.toUpperCase()} to active window.`,
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'desktop_keyboard_action',
+          label: `Press ${keys.toUpperCase()}`,
+          params: { mode: 'press_keys', keys: keys.toUpperCase(), ...procFilter },
+          targetDisplay: keys.toUpperCase(),
+        }),
+      ],
+    };
+  }
+
+  const typeMatch = text.match(
+    /^type\s+["']?(.+?)["']?(?:\s+(?:into|in)\s+([A-Za-z0-9 _.-]+))?$/i,
+  );
+  if (typeMatch?.[1]) {
+    const targetName = typeMatch[2]?.trim() || '';
+    const appId = targetName ? detectAppId(targetName) : detectAppId(context?.lastApp || '');
+    const filter = appId
+      ? { processName: appId === 'vscode' ? 'Code' : appId }
+      : targetName
+        ? { titleContains: targetName }
+        : {};
+    return {
+      kind: 'plan',
+      title: 'Type Text',
+      summary: 'Typing text into focused desktop control.',
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'desktop_keyboard_action',
+          label: `Type into ${targetName || context?.lastApp || 'focused window'}`,
+          params: { mode: 'type_text', text: typeMatch[1].trim(), ...filter },
+          targetDisplay: targetName || 'Focused Window',
+        }),
+      ],
+    };
+  }
+
+  // Mouse click / double-click / right-click / scroll
+  const scrollMatch = lower.match(/\bscroll\s+(up|down)\b/i);
+  if (scrollMatch) {
+    const delta = scrollMatch[1] === 'up' ? 360 : -360;
+    const appId = detectAppId(text);
+    const filter = appId
+      ? { processName: appId === 'vscode' ? 'Code' : appId }
+      : context?.lastApp
+        ? { titleContains: context.lastApp }
+        : {};
+    return {
+      kind: 'plan',
+      title: `Scroll ${scrollMatch[1]}`,
+      summary: `Scrolling ${scrollMatch[1]} inside active window.`,
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'desktop_mouse_action',
+          label: `Scroll ${scrollMatch[1]}`,
+          params: { action: 'scroll', scrollDelta: delta, ...filter },
+          targetDisplay: appId || context?.lastApp || 'Active Window',
+        }),
+      ],
+    };
+  }
+
+  const clickMatch = text.match(
+    /\b(double[- ]?click|right[- ]?click|click)\s+(?:on\s+)?(?:the\s+)?["']?([A-Za-z0-9 _.-]{2,60}?)["']?(?:\s+(?:button|control|link))?(?:\s+in\s+([A-Za-z0-9 _.-]+))?$/i,
+  );
+  if (clickMatch?.[2]) {
+    const rawVerb = clickMatch[1].toLowerCase().replace(/[\s-]+/g, '_');
+    const action = rawVerb === 'double_click' || rawVerb === 'right_click' ? rawVerb : 'click';
+    const controlName = clickMatch[2].trim();
+    const targetAppName = clickMatch[3]?.trim() || context?.lastApp || '';
+    const appId = targetAppName ? detectAppId(targetAppName) : null;
+    const filter = appId
+      ? { processName: appId === 'vscode' ? 'Code' : appId }
+      : targetAppName
+        ? { titleContains: targetAppName }
+        : {};
+    return {
+      kind: 'plan',
+      title: `${action}: ${controlName}`,
+      summary: `Locating accessible control "${controlName}" and executing ${action}.`,
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'desktop_mouse_action',
+          label: `${action} "${controlName}"`,
+          params: { action, controlName, ...filter },
+          targetDisplay: controlName,
+        }),
+      ],
+    };
+  }
+
+  return null;
+}
+
+function buildGeneralFileWorkflowPlan(text, context) {
+  const lower = text.toLowerCase();
+
+  // 1. Find + Rename / Rename path
+  const findAndRenameMatch = text.match(
+    /\b(?:find|search(?:\s+for)?|locate)\s+(?:the\s+)?(?:file|folder)?\s*["']?([A-Za-z0-9_.* -]+?)["']?(?:\s+(?:in|on)\s+(documents|desktop|downloads))?\s+and\s+rename\s+(?:it|that|this)?\s*(?:to|as)\s+["']?([A-Za-z0-9_.-]+)["']?/i,
+  );
+  const directRenameMatch = text.match(
+    /\brename\s+(?:the\s+)?(?:file|folder)?\s*["']?([A-Za-z0-9_./\\ -]+?)["']?(?:\s+(?:in|on)\s+(documents|desktop|downloads))?\s+(?:to|as)\s+["']?([A-Za-z0-9_.-]+)["']?/i,
+  );
+  if (findAndRenameMatch || directRenameMatch) {
+    const queryRaw = (findAndRenameMatch?.[1] || directRenameMatch?.[1] || '').trim();
+    const rootHint = (findAndRenameMatch?.[2] || directRenameMatch?.[2] || '').toLowerCase();
+    const newName = (findAndRenameMatch?.[3] || directRenameMatch?.[3] || '').trim();
+    const resolvedQuery = /^(?:it|that|this)$/i.test(queryRaw) && context?.lastFile
+      ? context.lastFile.split('/').pop()
+      : queryRaw;
+
+    return {
+      kind: 'plan',
+      title: `Find & Rename to ${newName}`,
+      summary: `Searching for "${resolvedQuery}" and renaming it to "${newName}" with disk verification.`,
+      goalAnalysis: buildGoalMetadata({
+        originalInstruction: text,
+        goalSummary: `Locate "${resolvedQuery}", rename to "${newName}", and verify on disk.`,
+        requiredCapabilities: ['file_management'],
+        executionMode: 'multi_step_workflow',
+      }),
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'search_files',
+          label: `Search for "${resolvedQuery}"`,
+          params: {
+            query: resolvedQuery,
+            ...(rootHint ? { rootId: rootHint } : {}),
+            maxResults: 10,
+          },
+          targetDisplay: resolvedQuery,
+        }),
+        createStep({
+          stepId: 'step-2',
+          actionId: 'rename_path',
+          label: `Rename to "${newName}"`,
+          params: {
+            rootId: rootHint || 'documents',
+            relativePath: resolvedQuery,
+            newName,
+            overwrite: false,
+          },
+          dependsOn: ['step-1'],
+          bindFromStep: { sourceStepId: 'step-1', kind: 'search_files_target' },
+          targetDisplay: newName,
+        }),
+      ],
+    };
+  }
+
+  // 2. Find + Move / Move file/folder
+  const findAndMoveMatch = text.match(
+    /\b(?:find|search(?:\s+for)?|locate)\s+(?:my\s+|the\s+)?(?:file|folder)?\s*["']?([A-Za-z0-9_.* -]+?)["']?(?:\s+(?:in|on|from)\s+(documents|desktop|downloads))?\s+and\s+move\s+(?:it|that|this)?\s*to\s+(?:my\s+)?(documents|desktop|downloads)(?:[\\/]([A-Za-z0-9 _.-]+))?/i,
+  );
+  const directMoveMatch = text.match(
+    /\bmove\s+(?:the\s+)?(?:file|folder)?\s*["']?([A-Za-z0-9_./\\ -]+?)["']?(?:\s+(?:from|in|on)\s+(documents|desktop|downloads))?\s+to\s+(?:my\s+)?(documents|desktop|downloads)(?:[\\/]([A-Za-z0-9 _.-]+))?/i,
+  );
+  if (findAndMoveMatch || directMoveMatch) {
+    const rawTarget = (findAndMoveMatch?.[1] || directMoveMatch?.[1] || '').trim();
+    const srcRoot = (findAndMoveMatch?.[2] || directMoveMatch?.[2] || '').toLowerCase();
+    const destRoot = (findAndMoveMatch?.[3] || directMoveMatch?.[3] || 'documents').toLowerCase();
+    const destSub = (findAndMoveMatch?.[4] || directMoveMatch?.[4] || '').trim();
+    const ext = detectExtensionFilter(rawTarget);
+    const query = ext && /^(?:my\s+)?pdf|word|text|image/i.test(rawTarget) ? '' : rawTarget;
+
+    return {
+      kind: 'plan',
+      title: `Find & Move to ${destRoot}`,
+      summary: `Locating "${rawTarget}" and moving it to ${destRoot}.`,
+      goalAnalysis: buildGoalMetadata({
+        originalInstruction: text,
+        goalSummary: `Search for "${rawTarget}" and move it to ${destRoot}.`,
+        requiredCapabilities: ['file_management'],
+        executionMode: 'multi_step_workflow',
+      }),
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'search_files',
+          label: ext && !query ? `Find ${ext} files` : `Search for "${rawTarget}"`,
+          params: {
+            ...(query ? { query } : {}),
+            ...(ext && !query ? { extension: ext } : {}),
+            ...(srcRoot ? { rootId: srcRoot } : {}),
+            maxResults: 10,
+          },
+          targetDisplay: rawTarget,
+        }),
+        createStep({
+          stepId: 'step-2',
+          actionId: 'move_path',
+          label: `Move to ${destRoot}${destSub ? `/${destSub}` : ''}`,
+          params: {
+            sourceRootId: srcRoot || 'downloads',
+            sourceRelativePath: rawTarget,
+            destRootId: destRoot,
+            destRelativePath: destSub || rawTarget.split(/[\\/]/).pop() || 'moved-item',
+            overwrite: false,
+          },
+          dependsOn: ['step-1'],
+          bindFromStep: { sourceStepId: 'step-1', kind: 'search_files_target' },
+          targetDisplay: `${destRoot}${destSub ? `/${destSub}` : ''}`,
+        }),
+      ],
+    };
+  }
+
+  // 3. Copy file/folder
+  const copyMatch = text.match(
+    /\bcopy\s+(?:the\s+)?(?:file|folder)?\s*["']?([A-Za-z0-9_./\\ -]+?)["']?(?:\s+(?:from|in|on)\s+(documents|desktop|downloads))?\s+to\s+(?:my\s+)?(documents|desktop|downloads)(?:[\\/]([A-Za-z0-9 _.-]+))?/i,
+  );
+  if (copyMatch) {
+    const rawTarget = copyMatch[1].trim();
+    const srcRoot = (copyMatch[2] || '').toLowerCase();
+    const destRoot = copyMatch[3].toLowerCase();
+    const destSub = (copyMatch[4] || '').trim();
+    return {
+      kind: 'plan',
+      title: `Copy to ${destRoot}`,
+      summary: `Locating "${rawTarget}" and copying it to ${destRoot}.`,
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'search_files',
+          label: `Locate "${rawTarget}"`,
+          params: {
+            query: rawTarget,
+            ...(srcRoot ? { rootId: srcRoot } : {}),
+            maxResults: 10,
+          },
+          targetDisplay: rawTarget,
+        }),
+        createStep({
+          stepId: 'step-2',
+          actionId: 'copy_path',
+          label: `Copy to ${destRoot}`,
+          params: {
+            sourceRootId: srcRoot || 'documents',
+            sourceRelativePath: rawTarget,
+            destRootId: destRoot,
+            destRelativePath: destSub || rawTarget.split(/[\\/]/).pop(),
+            overwrite: false,
+          },
+          dependsOn: ['step-1'],
+          bindFromStep: { sourceStepId: 'step-1', kind: 'search_files_target' },
+          targetDisplay: destRoot,
+        }),
+      ],
+    };
+  }
+
+  // 4. General Search Files ("Find my PDF", "Search for invoice in Downloads")
+  const searchFilesMatch = text.match(
+    /\b(?:find|locate|search(?:\s+for)?)\s+(?:my\s+|all\s+|the\s+)?(?:files?|folders?)?\s*["']?([A-Za-z0-9_.* -]+?)["']?(?:\s+(?:in|inside|on)\s+(?:my\s+)?(documents|desktop|downloads))?$/i,
+  );
+  if (
+    searchFilesMatch?.[1] &&
+    !/\b(?:information|about|online|google|chrome|edge|web|internet)\b/i.test(lower) &&
+    (/\b(?:file|folder|pdf|docx|txt|java|py|js|png|jpg)\b/i.test(lower) ||
+      /\.[a-z0-9]{1,6}\b/i.test(lower) ||
+      Boolean(detectKnownFolder(text)))
+  ) {
+    const rawQ = searchFilesMatch[1].trim();
+    const rootHint = searchFilesMatch[2]?.toLowerCase() || '';
+    const ext = detectExtensionFilter(rawQ);
+    const cleanQuery = ext && /^(?:my\s+)?(?:pdfs?|files?|documents?|images?)$/i.test(rawQ) ? '' : rawQ;
+    return {
+      kind: 'plan',
+      title: `Search Files: ${rawQ}`,
+      summary: `Searching ${rootHint || 'Desktop, Documents, and Downloads'} for "${rawQ}".`,
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'search_files',
+          label: `Search for "${rawQ}"`,
+          params: {
+            ...(cleanQuery ? { query: cleanQuery } : {}),
+            ...(ext ? { extension: ext } : {}),
+            ...(rootHint ? { rootId: rootHint } : {}),
+            maxResults: 20,
+          },
+          targetDisplay: `${rootHint || 'All folders'}: ${rawQ}`,
+        }),
+      ],
+    };
+  }
+
+  // 5. Open a specific file ("Open notes.txt", "Open report.pdf in Downloads")
+  const openFileMatch = text.match(
+    /\bopen\s+(?:the\s+)?(?:file\s+)?["']?([A-Za-z0-9_./\\ -]+\.[A-Za-z0-9]{1,8})["']?(?:\s+(?:in|from)\s+(?:my\s+)?(documents|desktop|downloads))?$/i,
+  );
+  if (openFileMatch?.[1] && !/\bhttps?:|\.(?:com|org|net|io|dev)\b/i.test(openFileMatch[1])) {
+    const rawFile = openFileMatch[1].trim();
+    const rootHint = openFileMatch[2]?.toLowerCase() || '';
+    return {
+      kind: 'plan',
+      title: `Open ${rawFile}`,
+      summary: `Searching for "${rawFile}" and opening it safely.`,
+      steps: [
+        createStep({
+          stepId: 'step-1',
+          actionId: 'search_files',
+          label: `Find "${rawFile}"`,
+          params: {
+            query: rawFile,
+            targetType: 'file',
+            ...(rootHint ? { rootId: rootHint } : {}),
+            maxResults: 5,
+          },
+          targetDisplay: rawFile,
+        }),
+        createStep({
+          stepId: 'step-2',
+          actionId: 'open_file',
+          label: `Open "${rawFile}"`,
+          params: {
+            rootId: rootHint || 'documents',
+            relativePath: rawFile,
+          },
+          dependsOn: ['step-1'],
+          bindFromStep: { sourceStepId: 'step-1', kind: 'search_files_target', expectedType: 'file' },
+          targetDisplay: rawFile,
+        }),
+      ],
+    };
+  }
+
+  return null;
+}
+
+function buildDynamicAppLaunchPlan(text) {
+  const match = text.match(
+    /^(?:open|launch|start|run)\s+(?:the\s+)?["']?([A-Za-z0-9 ._+&-]{2,60}?)["']?(?:\s+(?:app|application))?(?:\s+from\s+(?:my\s+)?(desktop|start\s*menu))?$/i,
+  );
+  if (!match?.[1]) {
+    return null;
+  }
+  const query = match[1].trim();
+  const sourceRaw = (match[2] || '').toLowerCase();
+  if (
+    /^(?:(?:my|the)\s+)?(?:desktop|documents|downloads|pictures|music|videos|it|this|that|folder|file|browser|website|url|link|project)(?:\s+folder)?$/i.test(
+      query,
+    )
+  ) {
+    return null;
+  }
+  const source = sourceRaw.includes('desktop')
+    ? 'desktop'
+    : sourceRaw.includes('start')
+      ? 'start_menu'
+      : 'all';
+
+  return {
+    kind: 'plan',
+    title: `Open ${query}`,
+    summary: `Discovering "${query}" (${source === 'all' ? 'Desktop, Start Menu & Windows apps' : source}) and launching with window verification.`,
+    goalAnalysis: buildGoalMetadata({
+      originalInstruction: text,
+      goalSummary: `Discover "${query}" on Windows and verify its window opens.`,
+      requiredCapabilities: ['application_control'],
+      executionMode: 'multi_step_workflow',
+      targetApp: query,
+    }),
+    steps: [
+      createStep({
+        stepId: 'step-1',
+        actionId: 'discover_applications',
+        label: `Discover "${query}"`,
+        params: { query, source, maxResults: 5 },
+        targetDisplay: query,
+      }),
+      createStep({
+        stepId: 'step-2',
+        actionId: 'launch_application',
+        label: `Launch ${query}`,
+        params: { appQuery: query, source },
+        dependsOn: ['step-1'],
+        bindFromStep: { sourceStepId: 'step-1', kind: 'discovered_app' },
+        targetDisplay: query,
+      }),
+    ],
+  };
+}
+
+function buildSingleExecutionPlan(rawInput, context = null) {
   const sanitized = sanitizeUserMessageForDisplay(rawInput).trim();
   const strippedWake = stripWakePhrase(sanitized) || sanitized;
   const text = strippedWake.replace(/[.!?]+$/, '').trim();
@@ -293,9 +946,28 @@ function buildSingleExecutionPlan(rawInput) {
     detectWorkspaceRoot,
     detectAppId,
     contracts: ACTION_CONTRACTS,
+    context,
   });
   if (goalPlan) {
     return goalPlan;
+  }
+
+  // Messaging / external communication drafts & confirmed sending
+  const messagingPlan = buildMessagingWorkflowPlan(text);
+  if (messagingPlan) {
+    return messagingPlan;
+  }
+
+  // Window management (minimize, maximize, restore, focus, move, resize, close)
+  const windowPlan = buildWindowManagementPlan(text, context);
+  if (windowPlan) {
+    return windowPlan;
+  }
+
+  // Controlled mouse & keyboard desktop interaction
+  const inputPlan = buildInputControlPlan(text, context);
+  if (inputPlan) {
+    return inputPlan;
   }
 
   // Category D / B: Payment / money transfer requests (never invent missing payment details)
@@ -543,6 +1215,12 @@ function buildSingleExecutionPlan(rawInput) {
     };
   }
 
+  // Category A: General File Search, Rename, Move, Copy, Open
+  const fileWorkflowPlan = buildGeneralFileWorkflowPlan(text, context);
+  if (fileWorkflowPlan) {
+    return fileWorkflowPlan;
+  }
+
   // Category A: Multi-step workspace / coding / VS Code workflow
   const explicitFileName = extractExplicitFileName(text);
   const folderNameToCreate = extractFolderCreationName(text);
@@ -780,6 +1458,29 @@ function buildSingleExecutionPlan(rawInput) {
   if (explicitUrlMatch) {
     const targetUrl = explicitUrlMatch[0];
     const urlRisk = classifyUrlForUiPreview(targetUrl);
+    const wantsExtract = /\b(?:extract|summarize|summary|read|scrape|get\s+text|what\s+does.*say)\b/i.test(lower);
+    if (wantsExtract && !urlRisk.requiresConfirmation) {
+      return {
+        kind: 'plan',
+        title: 'Extract Webpage Info',
+        summary: `Fetching readable summary from ${targetUrl}.`,
+        goalAnalysis: buildGoalMetadata({
+          originalInstruction: text,
+          goalSummary: `Fetch and summarize readable content from ${targetUrl}.`,
+          requiredCapabilities: ['browser_navigation'],
+          executionMode: 'single_action',
+        }),
+        steps: [
+          createStep({
+            stepId: 'step-1',
+            actionId: 'fetch_web_page',
+            label: `Extract info from ${targetUrl}`,
+            params: { url: targetUrl, maxChars: 2500 },
+            targetDisplay: targetUrl,
+          }),
+        ],
+      };
+    }
     return {
       kind: 'plan',
       title: 'Open URL',
@@ -818,6 +1519,29 @@ function buildSingleExecutionPlan(rawInput) {
           }),
         ],
       };
+    }
+  }
+
+  // Ask clarification when user asks to open/summarize an unspecified website instead of substituting example.com
+  if (
+    /^(?:open|visit|go\s+to|launch|load|browse|summarize|extract|read|fetch)\s+(?:a\s+|the\s+|an\s+|this\s+|that\s+)?(?:website|webpage|web\s*page|web\s*site|site|url|link)$/i.test(
+      text,
+    )
+  ) {
+    return {
+      kind: 'clarification',
+      title: 'Website URL Needed',
+      summary:
+        'Please specify the exact website or URL you want ASTRIX to open (for example, "Open github.com" or "Search Google for JavaScript tutorials").',
+      steps: [],
+    };
+  }
+
+  // Category A: Explicit "from Desktop" / "from Start Menu" dynamic app launch takes priority over folder detection
+  if (/\bfrom\s+(?:my\s+)?(?:desktop|start\s*menu)\b/i.test(lower)) {
+    const sourcedDynamicAppPlan = buildDynamicAppLaunchPlan(text);
+    if (sourcedDynamicAppPlan) {
+      return sourcedDynamicAppPlan;
     }
   }
 
@@ -883,10 +1607,76 @@ function buildSingleExecutionPlan(rawInput) {
     };
   }
 
+  // Category A: Dynamic Windows Application Discovery & Launch (e.g., Git Bash from Desktop, Slack, Obsidian)
+  const dynamicAppPlan = buildDynamicAppLaunchPlan(text);
+  if (dynamicAppPlan) {
+    return dynamicAppPlan;
+  }
+
   return null;
 }
 
-export function buildExecutionPlan(rawInput) {
+export function buildPlanFromAiResponse(aiResponse, rawInstruction) {
+  if (!aiResponse?.aiUsed || !Array.isArray(aiResponse.steps) || aiResponse.steps.length === 0) {
+    return null;
+  }
+  const lowerInstruction = String(rawInstruction || '').toLowerCase();
+  const steps = [];
+  for (let i = 0; i < aiResponse.steps.length; i += 1) {
+    const s = aiResponse.steps[i];
+    if (!s?.actionId || !ACTION_CONTRACTS[s.actionId]) {
+      return null;
+    }
+    if ((s.actionId === 'open_url' || s.actionId === 'fetch_web_page') && s.params?.url) {
+      if (isPlaceholderUrlClient(s.params.url)) {
+        try {
+          const proposedHost = new URL(s.params.url).hostname.toLowerCase();
+          if (!lowerInstruction.includes(proposedHost)) {
+            return {
+              kind: 'clarification',
+              title: 'Website Destination Needed',
+              summary:
+                'ASTRIX blocked a placeholder URL (example.com) because no destination website was specified. Please state the exact site or URL to open.',
+              steps: [],
+            };
+          }
+        } catch {
+          return null;
+        }
+      }
+    }
+    const cls = s.classification || {};
+    steps.push(
+      createStep({
+        stepId: s.stepId || `step-${i + 1}`,
+        actionId: s.actionId,
+        label: s.label || ACTION_CONTRACTS[s.actionId].label,
+        params: s.params || {},
+        dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn : [],
+        categoryOverride: cls.permissionCategory || null,
+        requiresConfirmationOverride:
+          typeof cls.requiresConfirmation === 'boolean' ? cls.requiresConfirmation : null,
+        involvesMoneyOverride:
+          typeof cls.involvesMoney === 'boolean' ? cls.involvesMoney : null,
+        involvesAuthOverride:
+          typeof cls.involvesSensitiveAuth === 'boolean' ? cls.involvesSensitiveAuth : null,
+      }),
+    );
+  }
+  return {
+    kind: 'plan',
+    title: aiResponse.title || 'AI Planned Workflow',
+    summary: aiResponse.goalSummary || `Planned ${steps.length} validated workflow step(s).`,
+    goalAnalysis: buildGoalMetadata({
+      originalInstruction: rawInstruction,
+      goalSummary: aiResponse.goalSummary || rawInstruction,
+      executionMode: steps.length > 1 ? 'multi_step_workflow' : 'single_action',
+    }),
+    steps,
+  };
+}
+
+export function buildExecutionPlan(rawInput, { context = null } = {}) {
   const sanitized = sanitizeUserMessageForDisplay(rawInput).trim();
   const strippedWake = stripWakePhrase(sanitized) || sanitized;
   let text = strippedWake.replace(/[.!?]+$/, '').trim();
@@ -899,25 +1689,25 @@ export function buildExecutionPlan(rawInput) {
   }
   const lower = text.toLowerCase();
 
-  // Preserve single cohesive multi-step workflows (coding, search, payments, folder+filter)
+  // Preserve single cohesive multi-step workflows (coding, find+rename/move, messaging prep, search, payments)
   const lowerWithoutAppCode = lower.replace(/\b(?:visual\s+studio\s+code|vs\s*code)\b/g, ' ');
   const isCohesiveSingleWorkflow =
-    /\b(?:program|code|script|file|class|function|pay|send\s+money|transfer|search|list|show|filter|files?|pdfs?|write|generate|antigravity|popup|pop-up|dialog|continue|finished|complete|running|crashes?|crashing|build\s+errors?|inspect\s+.*project|run\s+it|delete|remove|trash|recycle\s*bin|permanently)\b/i.test(
+    /\b(?:program|code|script|file|class|function|pay|send\s+money|transfer|search|list|show|filter|files?|pdfs?|write|generate|antigravity|popup|pop-up|dialog|continue|finished|complete|running|crashes?|crashing|build\s+errors?|inspect\s+.*project|run\s+(?:it|.*tests?)|delete|remove|trash|recycle\s*bin|permanently|rename|move\s+(?:it|that)|prepare\s+(?:a\s+|an\s+|this\s+)?(?:message|email)|draft\s+(?:a\s+|an\s+)?(?:message|email))\b/i.test(
       lowerWithoutAppCode,
     );
 
-  if (!isCohesiveSingleWorkflow && /\s+(?:and\s+then|then|and)\s+/i.test(text)) {
+  if (!isCohesiveSingleWorkflow && /\s*(?:;\s*|,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+then\s+|\s+then\s+|\s+after\s+that\s+|\s+and\s+)/i.test(text)) {
     const clauses = text
-      .split(/\s+(?:and\s+then|then|and)\s+/i)
+      .split(/\s*(?:;\s*|,\s*(?:and\s+)?(?:then\s+)?|\s+and\s+then\s+|\s+then\s+|\s+after\s+that\s+|\s+and\s+)\s*/i)
       .map((part) => part.trim())
       .filter(Boolean);
 
     if (clauses.length >= 2) {
       const subPlans = [];
       for (const clause of clauses) {
-        const subPlan = buildSingleExecutionPlan(clause);
+        const subPlan = buildSingleExecutionPlan(clause, context);
         if (!subPlan) {
-          return buildSingleExecutionPlan(text);
+          return buildSingleExecutionPlan(text, context) || diagnoseCapabilityGap(text);
         }
         if (subPlan.kind === 'blocked' || subPlan.kind === 'clarification') {
           return subPlan;
@@ -941,11 +1731,15 @@ export function buildExecutionPlan(rawInput) {
             if (mappedDeps.length === 0 && previousStepId) {
               mappedDeps.push(previousStepId);
             }
+            const nextBind = step.bindFromStep
+              ? { ...step.bindFromStep, sourceStepId: idMap.get(step.bindFromStep.sourceStepId) || step.bindFromStep.sourceStepId }
+              : null;
             combinedSteps.push({
               ...step,
               stepId: nextStepId,
               requestId: `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${nextStepId}`,
               dependsOn: mappedDeps,
+              ...(nextBind ? { bindFromStep: nextBind } : {}),
             });
             previousStepId = nextStepId;
           }
@@ -961,5 +1755,5 @@ export function buildExecutionPlan(rawInput) {
     }
   }
 
-  return buildSingleExecutionPlan(text) || diagnoseCapabilityGap(text);
+  return buildSingleExecutionPlan(text, context) || diagnoseCapabilityGap(text);
 }

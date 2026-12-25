@@ -64,6 +64,7 @@ const LIFECYCLE_LABELS = {
   paused: 'Paused',
   resuming: 'Resuming',
   completed: 'Completed',
+  partially_completed: 'Partially Completed',
   failed: 'Failed',
   cancelled: 'Cancelled',
 };

@@ -137,6 +137,75 @@ function createUiAutomationClient({
       ];
       return runBridge(args);
     },
+    discoverApplications({ query = '', source = 'all', maxResults = 12 } = {}) {
+      const args = ['-Command', 'discover-apps', '-DiscoverySource', source, '-MaxElements', String(maxResults)];
+      if (query) args.push('-Query', query);
+      return runBridge(args);
+    },
+    manageWindow({
+      operation = '',
+      processName = '',
+      titleContains = '',
+      x,
+      y,
+      width,
+      height,
+    } = {}) {
+      const args = [
+        '-Command',
+        'window-op',
+        '-Operation',
+        operation,
+        ...buildTargetArgs({ processName, titleContains }),
+      ];
+      if (Number.isInteger(x)) args.push('-CoordX', String(x));
+      if (Number.isInteger(y)) args.push('-CoordY', String(y));
+      if (Number.isInteger(width)) args.push('-Width', String(width));
+      if (Number.isInteger(height)) args.push('-Height', String(height));
+      return runBridge(args);
+    },
+    mouseAction({
+      action = 'click',
+      processName = '',
+      titleContains = '',
+      controlName = '',
+      automationId = '',
+      x,
+      y,
+      scrollDelta,
+    } = {}) {
+      const args = [
+        '-Command',
+        'mouse-action',
+        '-Operation',
+        action,
+        ...buildTargetArgs({ processName, titleContains }),
+      ];
+      if (controlName) args.push('-ControlName', controlName);
+      if (automationId) args.push('-AutomationId', automationId);
+      if (Number.isInteger(x)) args.push('-CoordX', String(x));
+      if (Number.isInteger(y)) args.push('-CoordY', String(y));
+      if (Number.isInteger(scrollDelta)) args.push('-ScrollDelta', String(scrollDelta));
+      return runBridge(args);
+    },
+    keyboardAction({
+      mode = 'type_text',
+      text = '',
+      keys = '',
+      processName = '',
+      titleContains = '',
+    } = {}) {
+      const args = [
+        '-Command',
+        'keyboard-action',
+        '-Operation',
+        mode,
+        ...buildTargetArgs({ processName, titleContains }),
+      ];
+      if (text) args.push('-TextValue', text);
+      if (keys) args.push('-Keys', keys);
+      return runBridge(args);
+    },
   };
 }
 

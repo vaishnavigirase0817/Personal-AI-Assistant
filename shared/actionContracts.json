@@ -396,6 +396,196 @@
         "confirmedMethod",
         "approvalToken"
       ]
+    },
+    "discover_applications": {
+      "actionId": "discover_applications",
+      "label": "Discover Installed Windows Applications",
+      "description": "Search Desktop shortcuts, Start Menu shortcuts, registry App Paths, and installed UWP apps matching a query.",
+      "permissionLevel": "device.app.discover",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedSources": ["all", "desktop", "start_menu", "registry", "uwp"],
+      "allowedParams": ["query", "source", "maxResults"]
+    },
+    "launch_application": {
+      "actionId": "launch_application",
+      "label": "Launch Discovered Windows Application",
+      "description": "Launch a discovered desktop application, shortcut, or Store app by verified query/path and verify its window appears.",
+      "permissionLevel": "device.app.open",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedSources": ["all", "desktop", "start_menu", "registry", "uwp", "allowlist"],
+      "allowedParams": ["appQuery", "shortcutPath", "executablePath", "appUserModelId", "source"]
+    },
+    "manage_window": {
+      "actionId": "manage_window",
+      "label": "Manage Desktop Window",
+      "description": "Minimize, maximize, restore, focus, move, resize, or gracefully close an open application window and verify its state.",
+      "permissionLevel": "device.window.manage",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedOperations": ["minimize", "maximize", "restore", "focus", "move", "resize", "close"],
+      "allowedParams": ["operation", "appId", "processName", "titleContains", "x", "y", "width", "height"]
+    },
+    "desktop_mouse_action": {
+      "actionId": "desktop_mouse_action",
+      "label": "Mouse & Pointer Control",
+      "description": "Perform click, double-click, right-click, or scroll on an accessible control or verified screen region.",
+      "permissionLevel": "device.ui.input",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedMouseActions": ["click", "double_click", "right_click", "scroll"],
+      "allowedParams": [
+        "action",
+        "processName",
+        "titleContains",
+        "controlName",
+        "automationId",
+        "x",
+        "y",
+        "scrollDelta",
+        "dialogTitle",
+        "dialogText",
+        "taskAuthorizedForContinuation"
+      ]
+    },
+    "desktop_keyboard_action": {
+      "actionId": "desktop_keyboard_action",
+      "label": "Keyboard & Shortcut Control",
+      "description": "Type non-secret text or press safe allowlisted keyboard shortcuts inside a focused application window.",
+      "permissionLevel": "device.ui.input",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedModes": ["type_text", "press_keys"],
+      "allowedParams": ["mode", "text", "keys", "processName", "titleContains"]
+    },
+    "search_files": {
+      "actionId": "search_files",
+      "label": "Search Files and Folders",
+      "description": "Recursively search Documents, Desktop, and Downloads for matching files or folders.",
+      "permissionLevel": "device.filesystem.workspace_read",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedTargetTypes": ["all", "file", "folder"],
+      "allowedParams": ["query", "rootId", "relativePath", "extension", "targetType", "maxDepth", "maxResults"]
+    },
+    "rename_path": {
+      "actionId": "rename_path",
+      "label": "Rename File or Folder",
+      "description": "Safely rename a file or folder inside authorized user directories and verify the new name on disk.",
+      "permissionLevel": "device.filesystem.workspace_write",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "relativePath", "targetPath", "newName", "overwrite"]
+    },
+    "move_path": {
+      "actionId": "move_path",
+      "label": "Move File or Folder",
+      "description": "Safely move a file or folder inside authorized user directories and verify source removal and destination existence.",
+      "permissionLevel": "device.filesystem.workspace_write",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": [
+        "sourceRootId",
+        "sourceRelativePath",
+        "sourcePath",
+        "destRootId",
+        "destRelativePath",
+        "destPath",
+        "overwrite"
+      ]
+    },
+    "copy_path": {
+      "actionId": "copy_path",
+      "label": "Copy File or Folder",
+      "description": "Safely copy a file or folder inside authorized user directories and verify the copy on disk.",
+      "permissionLevel": "device.filesystem.workspace_write",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": [
+        "sourceRootId",
+        "sourceRelativePath",
+        "sourcePath",
+        "destRootId",
+        "destRelativePath",
+        "destPath",
+        "overwrite"
+      ]
+    },
+    "open_file": {
+      "actionId": "open_file",
+      "label": "Open Authorized File",
+      "description": "Open a verified non-executable user file in its default Windows viewer or an allowlisted editor.",
+      "permissionLevel": "device.filesystem.open",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "relativePath", "targetPath", "appId"]
+    },
+    "edit_workspace_file": {
+      "actionId": "edit_workspace_file",
+      "label": "Edit Workspace Source File",
+      "description": "Apply targeted find/replace or content updates to a file inside Documents, Desktop, or Downloads.",
+      "permissionLevel": "device.filesystem.workspace_write",
+      "permissionCategory": "normal",
+      "settingsGroup": "workspaceFiles",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["rootId", "relativePath", "findText", "replaceText", "content", "replaceAll", "createIfMissing"]
+    },
+    "fetch_web_page": {
+      "actionId": "fetch_web_page",
+      "label": "Extract Public Webpage Information",
+      "description": "Fetch a public HTTPS/HTTP webpage safely (with SSRF checks) and extract its readable title, headings, text summary, and links.",
+      "permissionLevel": "device.web.extract",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedParams": ["url", "maxChars"]
+    },
+    "prepare_message": {
+      "actionId": "prepare_message",
+      "label": "Open Messaging App & Prepare Draft",
+      "description": "Launch a messaging app and stage a recipient and draft message without sending anything externally.",
+      "permissionLevel": "device.messaging.prepare",
+      "permissionCategory": "normal",
+      "settingsGroup": "safeActions",
+      "riskLevel": "low",
+      "requiresConfirmation": false,
+      "allowedMessagingApps": ["whatsapp", "telegram", "teams", "slack", "gmail", "outlook", "discord"],
+      "allowedParams": ["appId", "recipient", "subject", "messageText"]
+    },
+    "send_external_message": {
+      "actionId": "send_external_message",
+      "label": "Send External Message (Requires Approval)",
+      "description": "Send a prepared message via a messaging or email application. Always requires explicit user confirmation before sending.",
+      "permissionLevel": "device.messaging.send",
+      "permissionCategory": "high_impact",
+      "settingsGroup": "sensitive",
+      "riskLevel": "high",
+      "requiresConfirmation": true,
+      "allowedMessagingApps": ["whatsapp", "telegram", "teams", "slack", "gmail", "outlook", "discord"],
+      "allowedParams": ["appId", "recipient", "subject", "messageText"]
     }
   }
 }

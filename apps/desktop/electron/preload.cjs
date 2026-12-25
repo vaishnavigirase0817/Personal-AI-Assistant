@@ -68,6 +68,29 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('assistant:voice-mic', listener);
       return () => ipcRenderer.removeListener('assistant:voice-mic', listener);
     },
+    getBackgroundSettings: () => ipcRenderer.invoke('assistant:get-background-settings'),
+    updateBackgroundSettings: (patch) => {
+      if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+        return Promise.reject(new Error('Background settings payload must be a plain object.'));
+      }
+      return ipcRenderer.invoke('assistant:update-background-settings', patch);
+    },
+    onBackgroundStateChange: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:background-state', listener);
+      return () => ipcRenderer.removeListener('assistant:background-state', listener);
+    },
+    onTriggerListenFromMini: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:trigger-listen-from-mini', listener);
+      return () => ipcRenderer.removeListener('assistant:trigger-listen-from-mini', listener);
+    },
     openSpeechPrivacySettings: () => ipcRenderer.invoke('assistant:open-speech-settings'),
     getShortcuts: () => ipcRenderer.invoke('assistant:get-shortcuts'),
     updateShortcuts: (shortcuts) => {

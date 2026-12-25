@@ -15,6 +15,7 @@ const DEFAULT_PREFERENCES = {
     enabled: false,
     wakeWordEnabled: false,
     preferredLocale: 'en-US',
+    whisperModel: 'base.en',
   },
   interfaceSettings: {
     theme: 'light',
@@ -193,7 +194,10 @@ function createFirestoreService(getDb) {
         requireConfirmationForAuth: true,
         requireConfirmationForSensitive: true,
       },
-      voiceSettings: data.voiceSettings || DEFAULT_PREFERENCES.voiceSettings,
+      voiceSettings: {
+        ...DEFAULT_PREFERENCES.voiceSettings,
+        ...(data.voiceSettings || {}),
+      },
       interfaceSettings: {
         ...(data.interfaceSettings || DEFAULT_PREFERENCES.interfaceSettings),
         theme: 'light',

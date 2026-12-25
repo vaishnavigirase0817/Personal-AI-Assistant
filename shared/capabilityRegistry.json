@@ -3,17 +3,17 @@
   "capabilities": {
     "application_control": {
       "id": "application_control",
-      "label": "Application Launching & Detection",
+      "label": "Application Discovery, Launching & Switching",
       "available": true,
-      "actions": ["open_app", "open_app_or_web", "detect_app_window"],
-      "description": "Detect running Windows desktop apps and launch allowlisted native or web targets."
+      "actions": ["discover_applications", "launch_application", "open_app", "open_app_or_web", "detect_app_window", "manage_window"],
+      "description": "Discover installed desktop/Start Menu/Store apps dynamically, launch targets, manage windows (minimize/maximize/restore/focus/move/resize/close), and verify running windows."
     },
     "ui_automation": {
       "id": "ui_automation",
-      "label": "Controlled Windows UI Automation",
+      "label": "Desktop Input & Controlled Windows UI Automation",
       "available": true,
-      "actions": ["detect_app_window", "read_window_ui", "click_ui_control", "type_ui_text", "capture_window_screenshot", "wait_for_app_state"],
-      "description": "Inspect accessible window trees, read visible controls/dialogs, capture verification screenshots, and invoke explicitly identified elements."
+      "actions": ["detect_app_window", "read_window_ui", "click_ui_control", "type_ui_text", "desktop_mouse_action", "desktop_keyboard_action", "capture_window_screenshot", "wait_for_app_state"],
+      "description": "Inspect accessible window trees, control mouse/keyboard safely, capture verification screenshots, and invoke explicitly identified elements."
     },
     "popup_management": {
       "id": "popup_management",
@@ -31,17 +31,17 @@
     },
     "file_management": {
       "id": "file_management",
-      "label": "Workspace File & Folder Management",
+      "label": "General File & Folder Management",
       "available": true,
-      "actions": ["open_known_folder", "list_known_folder", "create_folder", "write_file", "read_file", "verify_file", "delete_file"],
-      "description": "Create, read, verify, list, and confirm-delete files/folders inside Documents, Desktop, or Downloads."
+      "actions": ["search_files", "open_known_folder", "list_known_folder", "create_folder", "write_file", "read_file", "verify_file", "rename_path", "move_path", "copy_path", "open_file", "inspect_delete_target", "delete_path"],
+      "description": "Search, create, read, edit, rename, move, copy, open, verify, and confirm-delete files and folders across Documents, Desktop, and Downloads."
     },
     "code_and_ide": {
       "id": "code_and_ide",
-      "label": "Code Editing & IDE Workflows",
+      "label": "Code Editing, Debugging & IDE Workflows",
       "available": true,
-      "actions": ["create_folder", "write_file", "verify_file", "open_in_vscode", "inspect_workspace_project"],
-      "description": "Generate project folders and code files, inspect project manifests/files, and open projects in Visual Studio Code."
+      "actions": ["create_folder", "write_file", "edit_workspace_file", "read_file", "verify_file", "open_in_vscode", "inspect_workspace_project"],
+      "description": "Create/edit project code files, inspect manifests and build errors, fix code, and open projects in Visual Studio Code."
     },
     "program_execution": {
       "id": "program_execution",
@@ -49,21 +49,21 @@
       "available": true,
       "actions": ["run_workspace_program", "inspect_workspace_project"],
       "requiresConfirmation": true,
-      "description": "Compile or run allowlisted workspace programs/checks (Java, Node, Python, npm test/lint/build) with explicit user authorization."
+      "description": "Compile or run allowlisted project runners (Java, Node, Python, npm lint/test/build) inside an authorized workspace with explicit user confirmation."
     },
     "browser_navigation": {
       "id": "browser_navigation",
-      "label": "Browser Navigation & Web Search",
+      "label": "Browser Navigation, Search & Web Extraction",
       "available": true,
-      "actions": ["open_url", "open_app_or_web"],
-      "description": "Open validated HTTPS/HTTP URLs and search queries in the default browser."
+      "actions": ["open_url", "open_app_or_web", "fetch_web_page"],
+      "description": "Open validated HTTPS/HTTP URLs, run web searches, and safely extract readable page summaries from public websites."
     },
     "task_orchestration": {
       "id": "task_orchestration",
       "label": "Multi-Step & Long-Running Task Orchestration",
       "available": true,
       "actions": ["wait_for_app_state", "capture_window_screenshot"],
-      "description": "Orchestrate dependent steps, bounded polling, retries, pause/resume, cancellation, and verification."
+      "description": "Orchestrate dependent steps, runtime data binding, bounded polling, retries, pause/resume, cancellation, and verification."
     },
     "financial_and_auth": {
       "id": "financial_and_auth",
@@ -81,15 +81,17 @@
     },
     "external_messaging": {
       "id": "external_messaging",
-      "label": "External Email & Messaging",
-      "available": false,
-      "missingReason": "No authenticated email or messaging provider is connected in this device agent yet."
+      "label": "External Messaging (Draft & Confirmed Send)",
+      "available": true,
+      "actions": ["prepare_message", "send_external_message"],
+      "requiresConfirmation": true,
+      "description": "Open supported messaging apps and stage message drafts safely; sending external messages always requires explicit user confirmation."
     },
     "os_settings_mutation": {
       "id": "os_settings_mutation",
       "label": "System-Wide OS Settings / Registry Modification",
       "available": false,
-      "missingReason": "Unrestricted Windows registry, UAC, network, and OS system setting mutations are blocked by policy."
+      "missingReason": "Unrestricted Windows registry, UAC, firewall, and OS system setting mutations are blocked by policy."
     }
   }
 }

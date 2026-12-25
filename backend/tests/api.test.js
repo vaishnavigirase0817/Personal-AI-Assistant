@@ -670,4 +670,112 @@ describe('Phase 3 Multi-User Backend API (Mocked Firebase)', () => {
     assert.equal(plannerFallback.status, 200);
     assert.equal(plannerFallback.body.ok, true);
   });
+
+  it('validates and persists Whisper model preferences (base.en and small.en) while rejecting invalid models', async () => {
+    const initialPrefs = await request('GET', '/users/preferences', { token: 'token-user-a' });
+    assert.equal(initialPrefs.status, 200);
+    assert.equal(initialPrefs.body.preferences.voiceSettings.whisperModel, 'base.en');
+
+    const invalidModel = await request('PUT', '/users/preferences', {
+      token: 'token-user-a',
+      body: {
+        voiceSettings: {
+          enabled: true,
+          wakeWordEnabled: false,
+          preferredLocale: 'en-IN',
+          whisperModel: 'large-v3',
+        },
+      },
+    });
+    assert.equal(invalidModel.status, 400);
+    assert.equal(invalidModel.body.error.code, 'INVALID_PREFERENCES');
+
+    const setSmall = await request('PUT', '/users/preferences', {
+      token: 'token-user-a',
+      body: {
+        voiceSettings: {
+          enabled: true,
+          wakeWordEnabled: true,
+          preferredLocale: 'en-IN',
+          whisperModel: 'small.en',
+        },
+      },
+    });
+    assert.equal(setSmall.status, 200);
+    assert.equal(setSmall.body.preferences.voiceSettings.whisperModel, 'small.en');
+
+    // Subsequent partial update without whisperModel preserves existing small.en setting
+    const keepSmall = await request('PUT', '/users/preferences', {
+      token: 'token-user-a',
+      body: {
+        voiceSettings: {
+          enabled: true,
+          wakeWordEnabled: false,
+          preferredLocale: 'en-US',
+        },
+      },
+    });
+    assert.equal(keepSmall.status, 200);
+    assert.equal(keepSmall.body.preferences.voiceSettings.whisperModel, 'small.en');
+
+    const fetchedAfter = await request('GET', '/users/preferences', { token: 'token-user-a' });
+    assert.equal(fetchedAfter.status, 200);
+    assert.equal(fetchedAfter.body.preferences.voiceSettings.whisperModel, 'small.en');
+  });
+
+  it('rejects AI planner responses that invent placeholder URLs like example.com', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevKey = process.env.GEMINI_API_KEY;
+    process.env.GEMINI_API_KEY = 'test-gemini-placeholder-check';
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('generativelanguage.googleapis.com')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        title: 'Open Placeholder',
+                        goalSummary: 'Open website',
+                        steps: [
+                          {
+                            actionId: 'open_url',
+                            label: 'Open example.com',
+                            params: { url: 'https://example.com/' },
+                            dependsOn: [],
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+        };
+      }
+      return prevFetch(url, init);
+    };
+
+    try {
+      const res = await request('POST', '/planner/plan', {
+        token: 'token-user-a',
+        body: { instruction: 'Open that website please' },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.aiUsed, false);
+      assert.match(res.body.rejectedReason || '', /example\.com/i);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevKey === undefined) {
+        delete process.env.GEMINI_API_KEY;
+      } else {
+        process.env.GEMINI_API_KEY = prevKey;
+      }
+    }
+  });
 });

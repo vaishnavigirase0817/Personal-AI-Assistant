@@ -9,6 +9,40 @@ const AUTH_TARGETS = Object.freeze(contracts.authTargets);
 const SUPPORTED_ACTION_IDS = Object.freeze(Object.keys(ACTION_CONTRACTS));
 const ALLOWED_PROTOCOLS = new Set(ACTION_CONTRACTS.open_url.allowedProtocols);
 
+const PLACEHOLDER_URL_HOSTS = new Set([
+  'example.com',
+  'www.example.com',
+  'example.org',
+  'www.example.org',
+  'example.net',
+  'www.example.net',
+  'example.edu',
+  'www.example.edu',
+  'your-domain.com',
+  'yourdomain.com',
+  'placeholder.com',
+  'sample.com',
+  'website.com',
+  'site.com',
+  'test.com',
+]);
+
+function isPlaceholderUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
+    if (PLACEHOLDER_URL_HOSTS.has(host)) {
+      return true;
+    }
+    return host === 'example' || host.endsWith('.example') || host.endsWith('.example.com');
+  } catch {
+    return false;
+  }
+}
+
 const INVALID_WINDOWS_CHARS = /[<>:"|?*]/;
 const RESERVED_WINDOWS_NAMES = new Set([
   'CON',
@@ -1042,6 +1076,504 @@ function validateDeletePath(params) {
   ]);
 }
 
+function validateDiscoverApplications(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.discover_applications.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for discover_applications.' };
+  }
+  const query = typeof params.query === 'string' ? params.query.trim() : '';
+  if (query.length > 120 || hasControlChars(query) || containsSensitiveSecret(query)) {
+    return { valid: false, error: 'Invalid application discovery query.' };
+  }
+  const source =
+    typeof params.source === 'string' && params.source.trim()
+      ? params.source.trim().toLowerCase()
+      : 'all';
+  if (!ACTION_CONTRACTS.discover_applications.allowedSources.includes(source)) {
+    return { valid: false, error: `Unsupported discovery source "${source}".` };
+  }
+  let maxResults = 12;
+  if (params.maxResults !== undefined) {
+    if (!Number.isInteger(params.maxResults) || params.maxResults < 1 || params.maxResults > 50) {
+      return { valid: false, error: 'maxResults must be an integer between 1 and 50.' };
+    }
+    maxResults = params.maxResults;
+  }
+  return {
+    valid: true,
+    params: {
+      ...(query ? { query } : {}),
+      source,
+      maxResults,
+    },
+  };
+}
+
+const DISALLOWED_LAUNCH_PATTERNS =
+  /(?:^|[\\/])(?:powershell|pwsh|cmd|wscript|cscript|mshta|regedit|msiexec|runas|schtasks|bcdedit|diskpart)(?:\.exe)?$/i;
+
+function validateLaunchApplication(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.launch_application.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for launch_application.' };
+  }
+  const appQuery = typeof params.appQuery === 'string' ? params.appQuery.trim() : '';
+  const shortcutPath = typeof params.shortcutPath === 'string' ? params.shortcutPath.trim() : '';
+  const executablePath = typeof params.executablePath === 'string' ? params.executablePath.trim() : '';
+  const appUserModelId = typeof params.appUserModelId === 'string' ? params.appUserModelId.trim() : '';
+  const source =
+    typeof params.source === 'string' && params.source.trim()
+      ? params.source.trim().toLowerCase()
+      : 'all';
+
+  if (!ACTION_CONTRACTS.launch_application.allowedSources.includes(source)) {
+    return { valid: false, error: `Unsupported launch source "${source}".` };
+  }
+  if (!appQuery && !shortcutPath && !executablePath && !appUserModelId) {
+    return {
+      valid: false,
+      error: 'launch_application requires appQuery, shortcutPath, executablePath, or appUserModelId.',
+    };
+  }
+  for (const val of [appQuery, shortcutPath, executablePath, appUserModelId]) {
+    if (hasControlChars(val) || containsSensitiveSecret(val) || val.length > 260) {
+      return { valid: false, error: 'Invalid launch target parameter.' };
+    }
+  }
+  if (shortcutPath) {
+    const absCheck = validateExplicitWindowsAbsolutePath(shortcutPath);
+    if (!absCheck.valid) return absCheck;
+    if (!/\.(?:lnk|url)$/i.test(absCheck.targetPath)) {
+      return { valid: false, error: 'shortcutPath must point to a .lnk or .url shortcut.' };
+    }
+  }
+  if (executablePath) {
+    const absCheck = validateExplicitWindowsAbsolutePath(executablePath);
+    if (!absCheck.valid) return absCheck;
+    if (DISALLOWED_LAUNCH_PATTERNS.test(absCheck.targetPath)) {
+      return { valid: false, error: 'Direct launch of unrestricted command shells or system admin tools is blocked.' };
+    }
+  }
+  if (appQuery && /^(?:powershell|pwsh|cmd|cmd\.exe|command prompt|regedit|msiexec)$/i.test(appQuery)) {
+    return { valid: false, error: 'Launching unrestricted shells or system installers is blocked by policy.' };
+  }
+
+  return {
+    valid: true,
+    params: {
+      ...(appQuery ? { appQuery } : {}),
+      ...(shortcutPath ? { shortcutPath } : {}),
+      ...(executablePath ? { executablePath } : {}),
+      ...(appUserModelId ? { appUserModelId } : {}),
+      source,
+    },
+  };
+}
+
+function validateManageWindow(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.manage_window.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for manage_window.' };
+  }
+  const operation = typeof params.operation === 'string' ? params.operation.trim().toLowerCase() : '';
+  if (!ACTION_CONTRACTS.manage_window.allowedOperations.includes(operation)) {
+    return { valid: false, error: `Unsupported window operation "${operation}".` };
+  }
+  const clean = { operation };
+  if (params.appId !== undefined && params.appId !== '') {
+    if (typeof params.appId !== 'string' || !params.appId.trim()) {
+      return { valid: false, error: 'appId must be a non-empty string.' };
+    }
+    clean.appId = params.appId.trim();
+  }
+  if (params.processName !== undefined && params.processName !== '') {
+    if (typeof params.processName !== 'string' || hasControlChars(params.processName) || params.processName.length > 80) {
+      return { valid: false, error: 'Invalid processName.' };
+    }
+    clean.processName = params.processName.trim();
+  }
+  if (params.titleContains !== undefined && params.titleContains !== '') {
+    if (typeof params.titleContains !== 'string' || hasControlChars(params.titleContains) || params.titleContains.length > 120) {
+      return { valid: false, error: 'Invalid titleContains filter.' };
+    }
+    clean.titleContains = params.titleContains.trim();
+  }
+  if (!clean.appId && !clean.processName && !clean.titleContains) {
+    return { valid: false, error: 'manage_window requires appId, processName, or titleContains.' };
+  }
+  for (const coordKey of ['x', 'y', 'width', 'height']) {
+    if (params[coordKey] !== undefined) {
+      if (!Number.isFinite(params[coordKey]) || !Number.isInteger(params[coordKey])) {
+        return { valid: false, error: `Window "${coordKey}" must be a finite integer.` };
+      }
+      if ((coordKey === 'width' || coordKey === 'height') && (params[coordKey] < 100 || params[coordKey] > 7680)) {
+        return { valid: false, error: `Window "${coordKey}" must be between 100 and 7680 pixels.` };
+      }
+      if ((coordKey === 'x' || coordKey === 'y') && (params[coordKey] < -3840 || params[coordKey] > 7680)) {
+        return { valid: false, error: `Window "${coordKey}" coordinate is out of valid display range.` };
+      }
+      clean[coordKey] = params[coordKey];
+    }
+  }
+  if ((operation === 'move' && (clean.x === undefined || clean.y === undefined)) ||
+      (operation === 'resize' && (clean.width === undefined || clean.height === undefined))) {
+    return { valid: false, error: `Window operation "${operation}" requires coordinates or dimensions.` };
+  }
+  return { valid: true, params: clean };
+}
+
+function validateDesktopMouseAction(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.desktop_mouse_action.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for desktop_mouse_action.' };
+  }
+  const action = typeof params.action === 'string' ? params.action.trim().toLowerCase() : '';
+  if (!ACTION_CONTRACTS.desktop_mouse_action.allowedMouseActions.includes(action)) {
+    return { valid: false, error: `Unsupported mouse action "${action}".` };
+  }
+  const clean = { action };
+  for (const key of ['processName', 'titleContains', 'controlName', 'automationId', 'dialogTitle', 'dialogText']) {
+    if (params[key] !== undefined && params[key] !== '') {
+      if (typeof params[key] !== 'string' || hasControlChars(params[key]) || containsSensitiveSecret(params[key]) || params[key].length > 200) {
+        return { valid: false, error: `Invalid "${key}" mouse target parameter.` };
+      }
+      clean[key] = params[key].trim();
+    }
+  }
+  if (params.x !== undefined || params.y !== undefined) {
+    if (!Number.isInteger(params.x) || !Number.isInteger(params.y) || params.x < 0 || params.y < 0 || params.x > 7680 || params.y > 4320) {
+      return { valid: false, error: 'Mouse x/y coordinates must be valid non-negative screen integers.' };
+    }
+    clean.x = params.x;
+    clean.y = params.y;
+  }
+  if (params.scrollDelta !== undefined) {
+    if (!Number.isInteger(params.scrollDelta) || params.scrollDelta < -2400 || params.scrollDelta > 2400 || params.scrollDelta === 0) {
+      return { valid: false, error: 'scrollDelta must be a non-zero integer between -2400 and 2400.' };
+    }
+    clean.scrollDelta = params.scrollDelta;
+  }
+  if (action === 'scroll' && clean.scrollDelta === undefined) {
+    clean.scrollDelta = -360;
+  }
+  if (action !== 'scroll' && !clean.controlName && !clean.automationId && clean.x === undefined) {
+    return { valid: false, error: 'Mouse click actions require controlName, automationId, or x/y coordinates.' };
+  }
+  if (params.taskAuthorizedForContinuation === true) {
+    clean.taskAuthorizedForContinuation = true;
+  }
+  return { valid: true, params: clean };
+}
+
+const BLOCKED_HOTKEYS = new Set(['WIN+R', 'CTRL+ALT+DEL', 'CTRL+ALT+DELETE', 'WIN+X', 'CTRL+SHIFT+ESC']);
+
+function validateDesktopKeyboardAction(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.desktop_keyboard_action.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for desktop_keyboard_action.' };
+  }
+  const mode = typeof params.mode === 'string' ? params.mode.trim().toLowerCase() : '';
+  if (!ACTION_CONTRACTS.desktop_keyboard_action.allowedModes.includes(mode)) {
+    return { valid: false, error: `Unsupported keyboard mode "${mode}".` };
+  }
+  const clean = { mode };
+  for (const key of ['processName', 'titleContains']) {
+    if (params[key] !== undefined && params[key] !== '') {
+      if (typeof params[key] !== 'string' || hasControlChars(params[key]) || params[key].length > 120) {
+        return { valid: false, error: `Invalid "${key}" window filter.` };
+      }
+      clean[key] = params[key].trim();
+    }
+  }
+  if (mode === 'type_text') {
+    if (typeof params.text !== 'string' || !params.text || params.text.length > 4000) {
+      return { valid: false, error: 'text must be 1 to 4000 characters.' };
+    }
+    if (containsSensitiveSecret(params.text)) {
+      return { valid: false, error: 'Typing passwords, PINs, OTPs, or secrets via assistant keyboard automation is forbidden.' };
+    }
+    clean.text = params.text;
+  } else {
+    if (typeof params.keys !== 'string' || !params.keys.trim() || params.keys.length > 40) {
+      return { valid: false, error: 'keys shortcut must be 1 to 40 characters.' };
+    }
+    const normalizedKeys = params.keys.trim().toUpperCase().replace(/\s+/g, '');
+    if (!/^[A-Z0-9+_-]+$/.test(normalizedKeys)) {
+      return { valid: false, error: 'Invalid keyboard shortcut format.' };
+    }
+    if (BLOCKED_HOTKEYS.has(normalizedKeys)) {
+      return { valid: false, error: `Shortcut "${params.keys}" is blocked by security policy.` };
+    }
+    clean.keys = normalizedKeys;
+  }
+  return { valid: true, params: clean };
+}
+
+function validateSearchFiles(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.search_files.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for search_files.' };
+  }
+  const query = typeof params.query === 'string' ? params.query.trim() : '';
+  const extension = typeof params.extension === 'string' ? params.extension.trim().toLowerCase() : '';
+  if (!query && !extension) {
+    return { valid: false, error: 'search_files requires a query or extension.' };
+  }
+  if (query.length > 120 || hasControlChars(query) || containsSensitiveSecret(query)) {
+    return { valid: false, error: 'Invalid search query.' };
+  }
+  if (extension && !/^\.[a-z0-9]{1,10}$/.test(extension)) {
+    return { valid: false, error: 'extension must be like ".pdf" or ".java".' };
+  }
+  let rootId = '';
+  if (params.rootId !== undefined && params.rootId !== '') {
+    const r = validateWorkspaceRootId(params.rootId);
+    if (!r.valid) return r;
+    rootId = r.rootId;
+  }
+  let relativePath = '';
+  if (params.relativePath !== undefined && params.relativePath !== '') {
+    const rel = validateWorkspaceRelativePath(params.relativePath);
+    if (!rel.valid) return rel;
+    relativePath = rel.relativePath;
+  }
+  const targetType =
+    typeof params.targetType === 'string' && params.targetType.trim()
+      ? params.targetType.trim().toLowerCase()
+      : 'all';
+  if (!ACTION_CONTRACTS.search_files.allowedTargetTypes.includes(targetType)) {
+    return { valid: false, error: `Invalid targetType "${targetType}".` };
+  }
+  const maxDepth = Number.isInteger(params.maxDepth) && params.maxDepth >= 1 && params.maxDepth <= 6 ? params.maxDepth : 4;
+  const maxResults = Number.isInteger(params.maxResults) && params.maxResults >= 1 && params.maxResults <= 50 ? params.maxResults : 20;
+  return {
+    valid: true,
+    params: {
+      ...(query ? { query } : {}),
+      ...(extension ? { extension } : {}),
+      ...(rootId ? { rootId } : {}),
+      ...(relativePath ? { relativePath } : {}),
+      targetType,
+      maxDepth,
+      maxResults,
+    },
+  };
+}
+
+function validateSafeLeafName(rawName) {
+  if (typeof rawName !== 'string' || !rawName.trim()) {
+    return { valid: false, error: 'newName must be a non-empty filename or folder name.' };
+  }
+  const trimmed = rawName.trim();
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed === '.' || trimmed === '..') {
+    return { valid: false, error: 'newName must be a base name without path separators.' };
+  }
+  const check = validateWorkspaceRelativePath(trimmed);
+  if (!check.valid) return check;
+  return { valid: true, name: check.relativePath };
+}
+
+function validateRenamePath(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.rename_path.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for rename_path.' };
+  }
+  const nameCheck = validateSafeLeafName(params.newName);
+  if (!nameCheck.valid) return nameCheck;
+  const overwrite = params.overwrite === true;
+
+  if (params.targetPath) {
+    const abs = validateExplicitWindowsAbsolutePath(params.targetPath);
+    if (!abs.valid) return abs;
+    return { valid: true, params: { targetPath: abs.targetPath, newName: nameCheck.name, overwrite } };
+  }
+  const rootCheck = validateWorkspaceRootId(params.rootId);
+  if (!rootCheck.valid) return rootCheck;
+  const relCheck = validateWorkspaceRelativePath(params.relativePath);
+  if (!relCheck.valid) return relCheck;
+  return {
+    valid: true,
+    params: {
+      rootId: rootCheck.rootId,
+      relativePath: relCheck.relativePath,
+      newName: nameCheck.name,
+      overwrite,
+    },
+  };
+}
+
+function validateSourceDestTransfer(params, actionName) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS[actionName].allowedParams)) {
+    return { valid: false, error: `Unexpected parameters for ${actionName}.` };
+  }
+  const clean = { overwrite: params.overwrite === true };
+
+  if (params.sourcePath) {
+    const sAbs = validateExplicitWindowsAbsolutePath(params.sourcePath);
+    if (!sAbs.valid) return sAbs;
+    clean.sourcePath = sAbs.targetPath;
+  } else {
+    const sRoot = validateWorkspaceRootId(params.sourceRootId);
+    if (!sRoot.valid) return sRoot;
+    const sRel = validateWorkspaceRelativePath(params.sourceRelativePath);
+    if (!sRel.valid) return sRel;
+    clean.sourceRootId = sRoot.rootId;
+    clean.sourceRelativePath = sRel.relativePath;
+  }
+
+  if (params.destPath) {
+    const dAbs = validateExplicitWindowsAbsolutePath(params.destPath);
+    if (!dAbs.valid) return dAbs;
+    clean.destPath = dAbs.targetPath;
+  } else {
+    const dRoot = validateWorkspaceRootId(params.destRootId);
+    if (!dRoot.valid) return dRoot;
+    const dRel = validateWorkspaceRelativePath(params.destRelativePath);
+    if (!dRel.valid) return dRel;
+    clean.destRootId = dRoot.rootId;
+    clean.destRelativePath = dRel.relativePath;
+  }
+  return { valid: true, params: clean };
+}
+
+const BLOCKED_OPEN_FILE_EXTENSIONS = new Set([
+  '.exe', '.msi', '.bat', '.cmd', '.ps1', '.vbs', '.vbe', '.jse', '.wsf', '.reg', '.scr', '.com', '.dll',
+]);
+
+function validateOpenFile(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.open_file.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for open_file.' };
+  }
+  const clean = {};
+  if (params.targetPath) {
+    const abs = validateExplicitWindowsAbsolutePath(params.targetPath);
+    if (!abs.valid) return abs;
+    clean.targetPath = abs.targetPath;
+  } else {
+    const rootCheck = validateWorkspaceRootId(params.rootId);
+    if (!rootCheck.valid) return rootCheck;
+    const relCheck = validateWorkspaceRelativePath(params.relativePath);
+    if (!relCheck.valid) return relCheck;
+    clean.rootId = rootCheck.rootId;
+    clean.relativePath = relCheck.relativePath;
+  }
+  const checkTarget = clean.targetPath || clean.relativePath;
+  const extMatch = checkTarget.match(/\.[a-z0-9]+$/i);
+  if (extMatch && BLOCKED_OPEN_FILE_EXTENSIONS.has(extMatch[0].toLowerCase())) {
+    return { valid: false, error: `Directly opening executable or script file type "${extMatch[0]}" is blocked by policy.` };
+  }
+  if (params.appId !== undefined && params.appId !== '') {
+    if (!['vscode', 'notepad'].includes(String(params.appId).trim())) {
+      return { valid: false, error: 'open_file appId only supports "vscode" or "notepad" when specified.' };
+    }
+    clean.appId = String(params.appId).trim();
+  }
+  return { valid: true, params: clean };
+}
+
+function validateEditWorkspaceFile(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.edit_workspace_file.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for edit_workspace_file.' };
+  }
+  const rootCheck = validateWorkspaceRootId(params.rootId);
+  if (!rootCheck.valid) return rootCheck;
+  const relCheck = validateWorkspaceRelativePath(params.relativePath);
+  if (!relCheck.valid) return relCheck;
+
+  if (typeof params.content === 'string') {
+    if (Buffer.byteLength(params.content, 'utf8') > MAX_FILE_WRITE_BYTES) {
+      return { valid: false, error: 'File content exceeds 512 KB limit.' };
+    }
+    if (containsSensitiveSecret(params.content)) {
+      return { valid: false, error: 'Refusing to store secrets inside workspace files.' };
+    }
+    return {
+      valid: true,
+      params: {
+        rootId: rootCheck.rootId,
+        relativePath: relCheck.relativePath,
+        content: params.content,
+        createIfMissing: params.createIfMissing === true,
+      },
+    };
+  }
+
+  if (typeof params.findText !== 'string' || !params.findText || typeof params.replaceText !== 'string') {
+    return { valid: false, error: 'edit_workspace_file requires content or findText + replaceText.' };
+  }
+  if (containsSensitiveSecret(params.replaceText)) {
+    return { valid: false, error: 'Refusing to write secrets into workspace files.' };
+  }
+  return {
+    valid: true,
+    params: {
+      rootId: rootCheck.rootId,
+      relativePath: relCheck.relativePath,
+      findText: params.findText,
+      replaceText: params.replaceText,
+      replaceAll: params.replaceAll === true,
+    },
+  };
+}
+
+function isPrivateOrLocalHostname(hostname) {
+  const lower = String(hostname || '').toLowerCase();
+  if (!lower) return true;
+  if (lower === 'localhost' || lower === '::1' || lower.endsWith('.local') || lower.endsWith('.internal')) {
+    return true;
+  }
+  if (/^127\.|^10\.|^192\.168\.|^169\.254\.|^0\./.test(lower)) {
+    return true;
+  }
+  const match172 = lower.match(/^172\.(\d+)\./);
+  if (match172 && Number(match172[1]) >= 16 && Number(match172[1]) <= 31) {
+    return true;
+  }
+  return false;
+}
+
+function validateFetchWebPage(params) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS.fetch_web_page.allowedParams)) {
+    return { valid: false, error: 'Unexpected parameters for fetch_web_page.' };
+  }
+  const urlCheck = validateOpenUrl({ url: params.url });
+  if (!urlCheck.valid) return urlCheck;
+  const parsed = new URL(urlCheck.params.url);
+  if (isPrivateOrLocalHostname(parsed.hostname)) {
+    return { valid: false, error: 'Fetching private, loopback, or internal network addresses is blocked by SSRF policy.' };
+  }
+  const maxChars =
+    Number.isInteger(params.maxChars) && params.maxChars >= 200 && params.maxChars <= 8000
+      ? params.maxChars
+      : 2500;
+  return { valid: true, params: { url: urlCheck.params.url, maxChars } };
+}
+
+function validateMessagingParams(params, actionName) {
+  if (!hasOnlyAllowedKeys(params, ACTION_CONTRACTS[actionName].allowedParams)) {
+    return { valid: false, error: `Unexpected parameters for ${actionName}.` };
+  }
+  const allowedApps = ACTION_CONTRACTS[actionName].allowedMessagingApps;
+  const appId = typeof params.appId === 'string' ? params.appId.trim().toLowerCase() : '';
+  if (!allowedApps.includes(appId)) {
+    return { valid: false, error: `Unsupported messaging app "${appId}".` };
+  }
+  const recipient = typeof params.recipient === 'string' ? params.recipient.trim() : '';
+  if (!recipient || recipient.length > 140 || hasControlChars(recipient)) {
+    return { valid: false, error: 'recipient must be 1 to 140 safe characters.' };
+  }
+  const messageText = typeof params.messageText === 'string' ? params.messageText.trim() : '';
+  if (actionName === 'send_external_message' && !messageText) {
+    return { valid: false, error: 'send_external_message requires non-empty messageText.' };
+  }
+  if (messageText.length > 2000 || containsSensitiveSecret(messageText)) {
+    return { valid: false, error: 'Message text exceeds 2000 chars or contains sensitive secrets.' };
+  }
+  const subject = typeof params.subject === 'string' ? params.subject.trim().slice(0, 200) : '';
+  return {
+    valid: true,
+    params: {
+      appId,
+      recipient,
+      ...(subject ? { subject } : {}),
+      ...(messageText ? { messageText } : {}),
+    },
+  };
+}
+
 const VALIDATORS = {
   open_app: validateOpenApp,
   open_app_or_web: validateOpenAppOrWeb,
@@ -1068,6 +1600,20 @@ const VALIDATORS = {
   run_workspace_program: validateRunWorkspaceProgram,
   inspect_delete_target: validateInspectDeleteTarget,
   delete_path: validateDeletePath,
+  discover_applications: validateDiscoverApplications,
+  launch_application: validateLaunchApplication,
+  manage_window: validateManageWindow,
+  desktop_mouse_action: validateDesktopMouseAction,
+  desktop_keyboard_action: validateDesktopKeyboardAction,
+  search_files: validateSearchFiles,
+  rename_path: validateRenamePath,
+  move_path: (p) => validateSourceDestTransfer(p, 'move_path'),
+  copy_path: (p) => validateSourceDestTransfer(p, 'copy_path'),
+  open_file: validateOpenFile,
+  edit_workspace_file: validateEditWorkspaceFile,
+  fetch_web_page: validateFetchWebPage,
+  prepare_message: (p) => validateMessagingParams(p, 'prepare_message'),
+  send_external_message: (p) => validateMessagingParams(p, 'send_external_message'),
 };
 
 /**
@@ -1207,6 +1753,68 @@ function classifyActionRisk(validatedRequest) {
     }
   }
 
+  if (actionId === 'launch_application') {
+    const queryLower = `${params.appQuery || ''} ${params.shortcutPath || ''} ${params.executablePath || ''}`.toLowerCase();
+    const matchedFinancial = Object.entries(FINANCIAL_APPS).find(
+      ([id, meta]) => queryLower.includes(id) || queryLower.includes(meta.label.toLowerCase()),
+    );
+    if (matchedFinancial) {
+      return {
+        ...base,
+        permissionCategory: 'financial',
+        settingsGroup: 'sensitive',
+        riskLevel: 'high',
+        requiresConfirmation: true,
+        involvesMoney: true,
+        targetSummary: matchedFinancial[1].label,
+        classificationReason: 'Discovered application targets a recognized financial or banking service.',
+      };
+    }
+  }
+
+  if ((actionId === 'rename_path' || actionId === 'move_path' || actionId === 'copy_path') && params.overwrite === true) {
+    return {
+      ...base,
+      permissionCategory: 'high_impact',
+      settingsGroup: 'sensitive',
+      riskLevel: 'high',
+      requiresConfirmation: true,
+      targetSummary: params.destPath || params.targetPath || params.newName || actionId,
+      classificationReason: 'Overwriting an existing file or folder requires explicit user confirmation.',
+    };
+  }
+
+  if (actionId === 'send_external_message') {
+    return {
+      ...base,
+      permissionCategory: 'high_impact',
+      settingsGroup: 'sensitive',
+      riskLevel: 'high',
+      requiresConfirmation: true,
+      targetSummary: `${params.appId} -> ${params.recipient}`,
+      classificationReason: 'Sending external messages or emails always requires explicit user confirmation.',
+    };
+  }
+
+  if (actionId === 'desktop_mouse_action' && (params.controlName || params.automationId)) {
+    const popupDecision = classifyDialogOrControl({
+      ownerApp: params.processName || params.titleContains || '',
+      dialogTitle: params.dialogTitle || '',
+      dialogText: params.dialogText || '',
+      controlName: params.controlName || params.automationId || '',
+      taskAuthorizedForContinuation: Boolean(params.taskAuthorizedForContinuation),
+    });
+    return {
+      ...base,
+      permissionCategory: popupDecision.permissionCategory,
+      settingsGroup: popupDecision.requiresConfirmation ? 'sensitive' : 'safeActions',
+      riskLevel: popupDecision.riskLevel,
+      requiresConfirmation: popupDecision.requiresConfirmation,
+      targetSummary: `${params.processName || params.titleContains || 'Desktop'} -> ${params.controlName || params.automationId}`,
+      classificationReason: popupDecision.reason,
+    };
+  }
+
   if (actionId === 'click_ui_control') {
     const popupDecision = classifyDialogOrControl({
       ownerApp: params.processName || params.titleContains || '',
@@ -1312,6 +1920,7 @@ module.exports = {
   classifyActionRisk,
   containsSensitiveSecret,
   createActionResult,
+  isPlaceholderUrl,
   redactSensitiveSecrets,
   validateActionRequest,
   validateExplicitWindowsAbsolutePath,

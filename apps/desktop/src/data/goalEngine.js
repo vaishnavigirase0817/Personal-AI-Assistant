@@ -16,6 +16,12 @@ export function extractTargetProjectPath(text) {
   if (explicitQuoted && explicitQuoted[1]) {
     return explicitQuoted[1].trim();
   }
+  const unquotedProject = text.match(
+    /(?:project|workspace)\s+(?:named|called\s+)?([A-Za-z0-9_-]{2,60})(?=\s*(?:,|;|and\b|then\b|$))/i,
+  );
+  if (unquotedProject && unquotedProject[1] && !/^(?:is|with|for|to|and)$/i.test(unquotedProject[1])) {
+    return unquotedProject[1].trim();
+  }
   const namedFolder = text.match(
     /\b(?:in|inside|on|for)\s+(?:my\s+)?([A-Za-z0-9_-]{2,40})\s+(?:project|repo|repository|folder)\b/i,
   );
@@ -59,6 +65,57 @@ export function buildGoalMetadata({
     })),
     monitorConfig,
   };
+}
+
+export function extractConversationContext(messages = []) {
+  const ctx = {
+    lastApp: '',
+    lastProcessName: '',
+    lastRootId: '',
+    lastFolder: '',
+    lastFile: '',
+    lastTargetPath: '',
+    lastWorkspace: '',
+    lastUrl: '',
+  };
+  if (!Array.isArray(messages)) {
+    return ctx;
+  }
+  const recent = messages.slice(-8);
+  for (const msg of recent) {
+    const plan = msg?.plan;
+    if (plan?.goalAnalysis?.targetApp) {
+      ctx.lastApp = plan.goalAnalysis.targetApp;
+    }
+    const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+    for (const step of steps) {
+      const p = step?.params || {};
+      const d = step?.result?.details || {};
+      if (p.appId) ctx.lastApp = p.appId;
+      if (p.appQuery) ctx.lastApp = p.appQuery;
+      if (p.processName) ctx.lastProcessName = p.processName;
+      if (p.rootId) ctx.lastRootId = p.rootId;
+      if (p.workspaceRelativePath) ctx.lastWorkspace = p.workspaceRelativePath;
+      if (p.url) ctx.lastUrl = p.url;
+      if (d.newPath) ctx.lastTargetPath = d.newPath;
+      else if (d.destPath) ctx.lastTargetPath = d.destPath;
+      else if (d.targetPath) ctx.lastTargetPath = d.targetPath;
+      else if (d.matches?.[0]?.fullPath) {
+        ctx.lastTargetPath = d.matches[0].fullPath;
+        ctx.lastRootId = d.matches[0].rootId || ctx.lastRootId;
+        if (d.matches[0].type === 'folder') ctx.lastFolder = d.matches[0].relativePath;
+        else ctx.lastFile = d.matches[0].relativePath;
+      }
+      if (step.actionId === 'create_folder' && p.relativePath) {
+        ctx.lastFolder = p.relativePath;
+        ctx.lastWorkspace = p.relativePath;
+      }
+      if ((step.actionId === 'write_file' || step.actionId === 'edit_workspace_file' || step.actionId === 'read_file') && p.relativePath) {
+        ctx.lastFile = p.relativePath;
+      }
+    }
+  }
+  return ctx;
 }
 
 function extractDeletionSpec(text, detectWorkspaceRoot) {
@@ -445,26 +502,54 @@ export function buildGoalAwarePlan(text, helpers) {
     };
   }
 
-  // 2. Project Build / Crash Investigation / Test Pass Workflows
+  // 2. Project Build / Crash Investigation / Test Pass Workflows (generalized with runtime runner binding)
   const mentionsBuildOrCrash =
-    /\b(?:build\s+errors?|tests?\s+pass|failing\s+tests?|why\s+(?:the\s+)?(?:app|application|build)\s+is\s+crashing|investigate.*crash|inspect\s+.*project)\b/i.test(
+    /\b(?:build\s+errors?|tests?\s+pass|failing\s+tests?|run\s+(?:its|the|all)?\s*tests?|run\s+lint|inspect\s+(?:the\s+)?(?:code|project)|why\s+(?:the\s+)?(?:app|application|build)\s+is\s+crashing|investigate.*crash|debug\s+and\s+fix|fix\s+(?:the\s+)?errors?)\b/i.test(
       lower,
     );
   if (mentionsBuildOrCrash) {
     const rootId = detectWorkspaceRoot(text);
-    const workspaceRelativePath = extractTargetProjectPath(text);
+    const explicitProject = extractTargetProjectPath(text);
+    const hasExplicitName =
+      explicitProject !== 'PersonalAI-Workspace' ||
+      /\b(?:personalai-workspace)\b/i.test(lower);
+    const workspaceRelativePath = hasExplicitName
+      ? explicitProject
+      : helpers.context?.lastWorkspace || 'PersonalAI-Workspace';
     const wantsLint = /\blint\b/i.test(lower);
     const wantsBuild = /\bbuild\b/i.test(lower);
-    const runner = wantsLint ? 'npm_lint' : wantsBuild ? 'npm_build' : 'npm_test';
+    const runner = wantsLint ? 'npm_lint' : wantsBuild ? 'npm_build' : 'auto';
 
     const steps = [];
+    let searchProjectStepId = null;
+
+    if (!hasExplicitName && !helpers.context?.lastWorkspace) {
+      const genericFolderMatch = text.match(/\bproject\s+(?:named|called)\s+["']?([A-Za-z0-9 _-]+?)["']?(?=\s+(?:and|in|on|$))/i);
+      if (genericFolderMatch?.[1]) {
+        searchProjectStepId = `step-${steps.length + 1}`;
+        steps.push(
+          createStep({
+            stepId: searchProjectStepId,
+            actionId: 'search_files',
+            label: `Locate project folder "${genericFolderMatch[1].trim()}"`,
+            params: { query: genericFolderMatch[1].trim(), targetType: 'folder', maxResults: 5 },
+            targetDisplay: genericFolderMatch[1].trim(),
+          }),
+        );
+      }
+    }
+
     if (wantsOpenExplicitly && detectedAppId === 'vscode') {
       steps.push(
         createStep({
-          stepId: 'step-1',
+          stepId: `step-${steps.length + 1}`,
           actionId: 'open_in_vscode',
           label: `Open workspace "${workspaceRelativePath}" in VS Code`,
           params: { rootId, workspaceRelativePath },
+          dependsOn: searchProjectStepId ? [searchProjectStepId] : [],
+          ...(searchProjectStepId
+            ? { bindFromStep: { sourceStepId: searchProjectStepId, kind: 'open_workspace_target' } }
+            : {}),
           targetDisplay: `${rootId}/${workspaceRelativePath}`,
         }),
       );
@@ -477,7 +562,10 @@ export function buildGoalAwarePlan(text, helpers) {
         actionId: 'inspect_workspace_project',
         label: `Inspect workspace project "${workspaceRelativePath}"`,
         params: { rootId, workspaceRelativePath },
-        dependsOn: steps.length > 0 ? ['step-1'] : [],
+        dependsOn: steps.length > 0 ? [steps[steps.length - 1].stepId] : [],
+        ...(searchProjectStepId
+          ? { bindFromStep: { sourceStepId: searchProjectStepId, kind: 'open_workspace_target' } }
+          : {}),
         targetDisplay: `${rootId}/${workspaceRelativePath}`,
         summary: `List files, manifests, and available scripts in ${rootId}/${workspaceRelativePath}.`,
       }),
@@ -487,29 +575,30 @@ export function buildGoalAwarePlan(text, helpers) {
       createStep({
         stepId: `step-${steps.length + 1}`,
         actionId: 'run_workspace_program',
-        label: `Run ${runner} diagnostics (requires confirmation)`,
+        label: `Run ${runner === 'auto' ? 'project tests/program' : runner} (requires confirmation)`,
         params: {
           rootId,
           workspaceRelativePath,
-          runner,
+          runner: runner === 'auto' ? 'npm_test' : runner,
         },
         dependsOn: [inspectId],
+        bindFromStep: { sourceStepId: inspectId, kind: 'project_runner' },
         targetDisplay: `${runner} in ${rootId}/${workspaceRelativePath}`,
-        summary: `Execute allowlisted ${runner} script to collect real build/test diagnostics after your explicit confirmation.`,
+        summary: `Inspect project runners and execute tests/program diagnostics after your explicit confirmation.`,
       }),
     );
 
-    const goalSummary = `Inspect project "${workspaceRelativePath}" inside ${rootId} and run ${runner} checks to diagnose errors.`;
+    const goalSummary = `Inspect project "${workspaceRelativePath}" inside ${rootId}${wantsOpenExplicitly && detectedAppId === 'vscode' ? ', open in VS Code,' : ''} and run tests/checks to verify results.`;
     return {
       kind: 'plan',
-      title: `Project Diagnostics: ${workspaceRelativePath}`,
+      title: `Project Workflow: ${workspaceRelativePath}`,
       summary: goalSummary,
       goalAnalysis: buildGoalMetadata({
         originalInstruction: text,
         goalSummary,
         requiredCapabilities: ['code_and_ide', 'program_execution', 'task_orchestration'],
         executionMode: 'multi_step_workflow',
-        targetApp: 'Workspace Project',
+        targetApp: wantsOpenExplicitly && detectedAppId === 'vscode' ? 'Visual Studio Code' : 'Workspace Project',
       }),
       steps,
     };
@@ -522,13 +611,10 @@ export function diagnoseCapabilityGap(text) {
   const lower = (text || '').toLowerCase();
   const missing = [];
 
-  if (/\b(?:send|email|gmail|outlook|whatsapp\s+message|dm\s+to|text\s+message)\b/i.test(lower)) {
-    missing.push(CAPABILITIES.external_messaging);
-  }
-  if (/\b(?:install|setup|msi|winget|apt|download\s+and\s+install)\b/i.test(lower)) {
+  if (/\b(?:install|setup|msi|winget|apt|download\s+and\s+install|elevate|administrator|uac)\b/i.test(lower)) {
     missing.push(CAPABILITIES.software_installation);
   }
-  if (/\b(?:registry|dark\s+mode|light\s+mode|uac|firewall|wifi|bluetooth|restart\s+pc|shutdown)\b/i.test(lower)) {
+  if (/\b(?:registry|dark\s+mode|light\s+mode|uac|firewall|wifi|bluetooth|restart\s+pc|shutdown|security\s+policy)\b/i.test(lower)) {
     missing.push(CAPABILITIES.os_settings_mutation);
   }
 
@@ -554,10 +640,10 @@ export function diagnoseCapabilityGap(text) {
     kind: 'unsupported_capability',
     title: 'Clarification or Integration Needed',
     summary:
-      'ASTRIX understood your request as a freeform goal, but could not map it to an unambiguous target application, workspace file, or registered Windows capability. Specify the target app (e.g., Antigravity, VS Code, Chrome), workspace folder (Documents, Desktop, Downloads), or specific control action you want ASTRIX to automate.',
+      'ASTRIX understood your instruction as a general desktop goal, but needs a clearer target app, file/folder name, or action (for example: an app name to launch or manage, a file to search/rename/move/open, a URL to visit or summarize, or a workspace project to test).',
     goalAnalysis: buildGoalMetadata({
       originalInstruction: text,
-      goalSummary: `Needs clearer target app, workspace root, or supported UI/file capability for: "${text.slice(0, 120)}"`,
+      goalSummary: `Needs clearer target app, file/folder, or supported UI capability for: "${text.slice(0, 120)}"`,
       requiredCapabilities: ['task_orchestration'],
       executionMode: 'clarification',
     }),
