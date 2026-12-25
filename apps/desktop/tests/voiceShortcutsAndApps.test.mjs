@@ -9,6 +9,7 @@ import {
   deriveVoiceDisplayState,
   inspectVoiceCapabilities,
   mapSpeechError,
+  normalizeSpokenBrandTokens,
   parseSpokenTranscript,
   startLiveVoiceCapture,
 } from '../src/services/voiceEngine.js';
@@ -22,9 +23,14 @@ const {
 const { executeDeviceAction } = require('../electron/deviceAgent.cjs');
 const {
   createNativeVoiceManager,
+  isWhisperModelCached,
+  normalizeEngineMode,
   normalizeLocale,
+  normalizeWhisperModel,
   parseNativeVoiceOutput,
   resolveVoiceScriptPath,
+  resolveWhisperWorkerPath,
+  resolveWinRtSourcePath,
 } = require('../electron/voiceCapture.cjs');
 
 describe('ASTRIX Keyboard Shortcuts & Tab Chord Navigation', () => {
@@ -426,6 +432,7 @@ describe('ASTRIX Voice Parser & App-or-Web Discovery', () => {
 
   it('derives all required Voice Mode UI states accurately without faking success', () => {
     assert.equal(deriveVoiceDisplayState({ voicePhase: 'idle' }).label, 'Idle');
+    assert.equal(deriveVoiceDisplayState({ voicePhase: 'preparing' }).label, 'Preparing mic');
     assert.equal(deriveVoiceDisplayState({ voicePhase: 'listening' }).label, 'Listening');
     assert.equal(deriveVoiceDisplayState({ voicePhase: 'processing' }).label, 'Processing speech');
     assert.equal(deriveVoiceDisplayState({ status: 'Thinking', executionStage: 'understanding' }).label, 'Understanding command');
@@ -488,5 +495,282 @@ describe('ASTRIX Voice Parser & App-or-Web Discovery', () => {
     assert.deepEqual(phases, ['listening', 'processing']);
     assert.deepEqual(interims, ['open chrome']);
     assert.deepEqual(audioLevels, [18]);
+
+    // Verify "open camera, open camera" and period-separated "Open camera. Open camera." collapse cleanly
+    assert.equal(normalizeLocale('auto'), 'auto');
+    assert.equal(fs.existsSync(resolveWinRtSourcePath()), true);
+    assert.equal(fs.existsSync(resolveWhisperWorkerPath()), true);
+
+    const parsedCam = parseSpokenTranscript('open camera, open camera');
+    assert.equal(parsedCam.ignored, false);
+    assert.equal(parsedCam.commandText, 'open camera');
+    const parsedCamPeriod = parseSpokenTranscript('Open camera. Open camera.');
+    assert.equal(parsedCamPeriod.commandText, 'Open camera');
+    const camPlan = buildExecutionPlan(parsedCam.commandText);
+    assert.equal(camPlan.kind, 'plan');
+    assert.equal(camPlan.steps[0].actionId, 'open_app');
+    assert.equal(camPlan.steps[0].params.appId, 'camera');
+    const camPlanPeriod = buildExecutionPlan('Open camera. Open camera.');
+    assert.equal(camPlanPeriod.kind, 'plan');
+    assert.equal(camPlanPeriod.steps[0].params.appId, 'camera');
+
+    let launchedUri = '';
+    const camExec = await executeDeviceAction(
+      {
+        requestId: 'cam-1',
+        actionId: 'open_app',
+        params: { appId: 'camera' },
+      },
+      {
+        platform: 'win32',
+        resolveAppExecutable: () => null,
+        shell: {
+          openExternal: async (uri) => {
+            launchedUri = uri;
+          },
+        },
+      },
+    );
+    assert.equal(camExec.ok, true);
+    assert.equal(launchedUri, 'microsoft.windows.camera:');
+  });
+
+  it('keeps Whisper offline primary without silent SAPI fallback, handles missing model/runtime, recovers crashed workers, and respects cancellation', async () => {
+    const EventEmitter = (await import('node:events')).EventEmitter;
+    const { PassThrough } = await import('node:stream');
+
+    assert.equal(normalizeWhisperModel('small.en'), 'small.en');
+    assert.equal(normalizeWhisperModel('invalid-model'), 'base.en');
+    assert.equal(normalizeEngineMode('sapi-fallback'), 'sapi-fallback');
+    assert.equal(normalizeEngineMode('unknown'), 'whisper');
+
+    assert.equal(
+      normalizeSpokenBrandTokens('open Chat GPT and search Java Script on Whats App'),
+      'open ChatGPT and search JavaScript on WhatsApp',
+    );
+    const wakeParsed = parseSpokenTranscript('Asterix open Camera', { wakeWordRequired: true });
+    assert.equal(wakeParsed.ignored, false);
+    assert.equal(wakeParsed.commandText, 'open Camera');
+
+    assert.equal(
+      deriveVoiceDisplayState({ voicePhase: 'error', voiceErrorCode: 'whisper-unavailable' }).label,
+      'Offline Whisper unavailable',
+    );
+    assert.match(mapSpeechError('whisper-model-missing'), /Setup Offline Whisper Model/i);
+
+    // 1. Missing Python runtime must NOT silently invoke SAPI
+    let sapiInvokedWhenMissing = false;
+    const missingPyMgr = createNativeVoiceManager({
+      platform: 'win32',
+      whisperPythonPath: path.join(os.tmpdir(), 'nonexistent-python-dir', 'python.exe'),
+      whisperWorkerPath: resolveWhisperWorkerPath(),
+      allowCustomSpawnWhisper: true,
+      spawnImpl: () => {
+        sapiInvokedWhenMissing = true;
+        throw new Error('Should not spawn SAPI silently');
+      },
+    });
+    const missingPyRes = await missingPyMgr.startCapture({ locale: 'auto' });
+    assert.equal(missingPyRes.ok, false);
+    assert.equal(missingPyRes.errorCode, 'whisper-unavailable');
+    assert.equal(missingPyRes.fallbackAvailable, true);
+    assert.equal(sapiInvokedWhenMissing, false);
+
+    // 2. Missing model cache must return whisper-model-missing without silently invoking SAPI
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'astrix-whisper-test-'));
+    try {
+      const dummyPy = path.join(tmpDir, 'python.exe');
+      const dummyExe = path.join(tmpDir, 'recorder.exe');
+      const modelsRoot = path.join(tmpDir, 'models');
+      fs.writeFileSync(dummyPy, '');
+      fs.writeFileSync(dummyExe, '');
+      fs.mkdirSync(modelsRoot, { recursive: true });
+
+      assert.equal(isWhisperModelCached(modelsRoot, 'base.en'), false);
+      const missingModelMgr = createNativeVoiceManager({
+        platform: 'win32',
+        whisperPythonPath: dummyPy,
+        whisperWorkerPath: resolveWhisperWorkerPath(),
+        whisperModelCacheDir: modelsRoot,
+        winRtBinaryPath: dummyExe,
+        allowCustomSpawnWhisper: true,
+      });
+      const missingModelRes = await missingModelMgr.startCapture({ model: 'base.en' });
+      assert.equal(missingModelRes.ok, false);
+      assert.equal(missingModelRes.errorCode, 'whisper-model-missing');
+      assert.equal(missingModelRes.fallbackAvailable, true);
+
+      // 3. Cached offline model + crashed worker recovery + partial preview without execution + temp cleanup
+      const snapDir = path.join(
+        modelsRoot,
+        'models--Systran--faster-whisper-base.en',
+        'snapshots',
+        'abc123',
+      );
+      fs.mkdirSync(snapDir, { recursive: true });
+      fs.writeFileSync(path.join(snapDir, 'model.bin'), 'stub-model-weights');
+      assert.equal(isWhisperModelCached(modelsRoot, 'base.en'), true);
+
+      let workerSpawns = 0;
+      const recordedWavs = [];
+      const interims = [];
+      const phases = [];
+      const customSpawn = (bin, args) => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.stdin = new PassThrough();
+        child.exitCode = null;
+        child.killed = false;
+        child.kill = () => {
+          child.killed = true;
+          child.exitCode = 0;
+          child.emit('close', 0);
+        };
+
+        if (bin === dummyPy) {
+          workerSpawns += 1;
+          const workerIndex = workerSpawns;
+          queueMicrotask(() => {
+            child.stdout.emit('data', Buffer.from('{"type":"boot","ok":true}\n'));
+          });
+          let buf = '';
+          child.stdin.on('data', (chunk) => {
+            buf += chunk.toString('utf8');
+            const lines = buf.split('\n');
+            buf = lines.pop() || '';
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              const req = JSON.parse(line);
+              if (req.action === 'warmup') {
+                child.stdout.emit(
+                  'data',
+                  Buffer.from(JSON.stringify({ id: req.id, ok: true, status: 'ready' }) + '\n'),
+                );
+              } else if (req.action === 'partial') {
+                child.stdout.emit(
+                  'data',
+                  Buffer.from(
+                    JSON.stringify({ id: req.id, ok: true, transcript: 'open chrome' }) + '\n',
+                  ),
+                );
+              } else if (req.action === 'transcribe') {
+                if (workerIndex === 1) {
+                  // Simulate sudden worker crash during first transcription attempt
+                  child.exitCode = 1;
+                  child.emit('close', 1);
+                } else {
+                  child.stdout.emit(
+                    'data',
+                    Buffer.from(
+                      JSON.stringify({
+                        id: req.id,
+                        ok: true,
+                        transcript: 'Open Chrome and search for Python tutorials.',
+                        latencyMs: 1240,
+                      }) + '\n',
+                    ),
+                  );
+                }
+              }
+            }
+          });
+          return child;
+        }
+
+        // Mock WASAPI capture child
+        const outWav = args[1];
+        const partialPref = args[2];
+        const snapWav = `${partialPref}.1.wav`;
+        recordedWavs.push(outWav, snapWav);
+        fs.writeFileSync(snapWav, 'partial-riff');
+        fs.writeFileSync(outWav, 'final-riff');
+        queueMicrotask(() => {
+          child.stdout.emit(
+            'data',
+            Buffer.from(
+              [
+                '{"type":"phase","phase":"listening"}',
+                `{"type":"partial_wav","wavPath":${JSON.stringify(snapWav)},"durationMs":2200}`,
+                '',
+              ].join('\n'),
+            ),
+          );
+          setTimeout(() => {
+            child.stdout.emit(
+              'data',
+              Buffer.from(
+                [
+                  '{"type":"phase","phase":"processing"}',
+                  `{"type":"captured","ok":true,"wavPath":${JSON.stringify(outWav)},"durationMs":3400,"maxAudioLevel":68,"micName":"Test Mic","micVolume":85}`,
+                  '',
+                ].join('\n'),
+              ),
+            );
+            child.exitCode = 0;
+            child.emit('close', 0);
+          }, 25);
+        });
+        return child;
+      };
+
+      const mgr = createNativeVoiceManager({
+        platform: 'win32',
+        whisperPythonPath: dummyPy,
+        whisperWorkerPath: resolveWhisperWorkerPath(),
+        whisperModelCacheDir: modelsRoot,
+        winRtBinaryPath: dummyExe,
+        allowCustomSpawnWhisper: true,
+        spawnImpl: customSpawn,
+        onPhaseChange: (p) => phases.push(p),
+        onInterim: (t) => interims.push(t),
+      });
+
+      const res = await mgr.startCapture({ locale: 'auto', model: 'base.en', engineMode: 'whisper' });
+      assert.equal(res.ok, true, `Expected ok:true, got ${JSON.stringify(res)}`);
+      assert.equal(res.engine, 'whisper');
+      assert.equal(res.transcript, 'Open Chrome and search for Python tutorials.');
+      assert.equal(workerSpawns, 2); // Crashed worker #1 automatically recovered to worker #2!
+      assert.equal(interims.includes('open chrome'), true);
+      assert.deepEqual(phases, ['listening', 'processing']);
+      // All temporary WAV files must be cleaned up automatically
+      for (const wavFile of recordedWavs) {
+        assert.equal(fs.existsSync(wavFile), false);
+      }
+
+      // 4. Cancellation aborts active capture cleanly without returning transcript
+      let cancelSpawned = false;
+      const slowMgr = createNativeVoiceManager({
+        platform: 'win32',
+        whisperPythonPath: dummyPy,
+        whisperWorkerPath: resolveWhisperWorkerPath(),
+        whisperModelCacheDir: modelsRoot,
+        winRtBinaryPath: dummyExe,
+        allowCustomSpawnWhisper: true,
+        spawnImpl: (bin, args) => {
+          if (bin === dummyPy) return customSpawn(bin, args);
+          cancelSpawned = true;
+          const child = new EventEmitter();
+          child.stdout = new EventEmitter();
+          child.stderr = new EventEmitter();
+          child.stdin = new PassThrough();
+          child.kill = () => {
+            child.emit('close', 0);
+          };
+          return child;
+        },
+      });
+      const pendingCap = slowMgr.startCapture({ model: 'base.en' });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(cancelSpawned, true);
+      assert.equal(slowMgr.cancelActiveCapture().cancelled, true);
+      const cancelledRes = await pendingCap;
+      assert.equal(cancelledRes.ok, false);
+      assert.equal(cancelledRes.status, 'aborted');
+      mgr.dispose();
+      slowMgr.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

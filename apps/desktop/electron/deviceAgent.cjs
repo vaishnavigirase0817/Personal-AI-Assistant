@@ -203,8 +203,44 @@ function resolveSafeWorkspaceTarget(rootId, relativePath, deps) {
   return { ok: true, rootPath, targetPath };
 }
 
+const UWP_APP_URIS = {
+  camera: 'microsoft.windows.camera:',
+};
+
 async function handleOpenApp({ requestId, contract, params }, deps) {
   const executablePath = deps.resolveAppExecutable(params.appId);
+  if (!executablePath && UWP_APP_URIS[params.appId]) {
+    try {
+      if (deps.shell && typeof deps.shell.openExternal === 'function') {
+        await deps.shell.openExternal(UWP_APP_URIS[params.appId]);
+      } else {
+        const explorerExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'explorer.exe');
+        await deps.spawnApp(explorerExe, ['shell:AppsFolder\\Microsoft.WindowsCamera_8wekyb3d8bbwe!App']);
+      }
+      return createActionResult({
+        ok: true,
+        actionId: 'open_app',
+        requestId,
+        status: 'executed',
+        message: `Launched ${contract.allowedApps[params.appId].label}.`,
+        details: {
+          appId: params.appId,
+          launchMethod: 'windows_uwp_protocol',
+          uri: UWP_APP_URIS[params.appId],
+        },
+      });
+    } catch (error) {
+      return createActionResult({
+        ok: false,
+        actionId: 'open_app',
+        requestId,
+        status: 'error',
+        message: `Failed to launch ${contract.allowedApps[params.appId].label}: ${error.message}`,
+        details: { appId: params.appId },
+      });
+    }
+  }
+
   if (!executablePath) {
     return createActionResult({
       ok: false,

@@ -11,6 +11,8 @@ export function SettingsModal({
   permissions,
   preferredMode,
   wakeWordEnabled,
+  voiceModel = 'base.en',
+  voiceEngineStatus = null,
   shortcuts,
   onClose,
   onSaveProfile,
@@ -22,6 +24,8 @@ export function SettingsModal({
   onUpdatePermissions,
   onChangePreferredMode,
   onToggleWakeWord,
+  onChangeVoiceModel,
+  onSetupWhisper,
   onSaveShortcuts,
   onClearChat,
   onLogout,
@@ -32,6 +36,8 @@ export function SettingsModal({
   const [draftGlobalVoice, setDraftGlobalVoice] = useState(null);
   const [draftGlobalChat, setDraftGlobalChat] = useState(null);
   const [shortcutFeedback, setShortcutFeedback] = useState('');
+  const [whisperFeedback, setWhisperFeedback] = useState('');
+  const [isSettingUpWhisper, setIsSettingUpWhisper] = useState(false);
   const profileNameInput = draftProfileName ?? (userProfile?.displayName || '');
   const globalVoiceInput = draftGlobalVoice ?? (shortcuts?.globalVoice || 'CommandOrControl+Shift+V');
   const globalChatInput = draftGlobalChat ?? (shortcuts?.globalChat || 'CommandOrControl+Shift+C');
@@ -195,6 +201,80 @@ export function SettingsModal({
                   <code>{shortcuts?.inAppChordChat || 'Tab+C'}</code>
                 </div>
               </div>
+
+              {desktopInfo && (
+                <div className="setting-field">
+                  <span className="setting-field__label">
+                    Offline Speech Recognition Engine (Whisper)
+                  </span>
+                  <span className="setting-field__hint">
+                    Runs 100% locally via faster-whisper without sending voice recordings to cloud
+                    servers. Recommended for this CPU: base.en (~141 MB, ~1.5s latency).
+                  </span>
+                  <div className="status-selector">
+                    {[
+                      { id: 'base.en', label: 'base.en (Recommended)' },
+                      { id: 'small.en', label: 'small.en (Higher Accuracy, Slower)' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`status-option ${
+                          voiceModel === opt.id ? 'status-option--active' : ''
+                        }`}
+                        onClick={() => onChangeVoiceModel?.(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="setting-meta">
+                    <div className="setting-meta__row">
+                      <span>Offline Status</span>
+                      <strong>
+                        {voiceEngineStatus?.whisperReadyOffline
+                          ? `Ready Offline (${voiceEngineStatus.whisperModel || voiceModel})`
+                          : voiceEngineStatus?.whisperRuntimeInstalled
+                            ? 'Model Not Cached'
+                            : 'Python Runtime Missing'}
+                      </strong>
+                    </div>
+                    <div className="setting-meta__row">
+                      <span>Restricted Fallback</span>
+                      <span>
+                        {voiceEngineStatus?.sapiFallbackAvailable
+                          ? 'Windows SAPI Command Grammar (Short Commands)'
+                          : 'Unavailable'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="inline-input-row">
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      disabled={isSettingUpWhisper}
+                      onClick={async () => {
+                        if (!onSetupWhisper) return;
+                        setIsSettingUpWhisper(true);
+                        setWhisperFeedback('');
+                        try {
+                          const res = await onSetupWhisper(voiceModel);
+                          setWhisperFeedback(res?.message || 'Setup checked.');
+                        } finally {
+                          setIsSettingUpWhisper(false);
+                        }
+                      }}
+                    >
+                      {isSettingUpWhisper
+                        ? 'Preparing Offline Model...'
+                        : 'Verify / Download Whisper Model'}
+                    </button>
+                    {whisperFeedback && (
+                      <span className="setting-field__hint">{whisperFeedback}</span>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <form
                 className="setting-field"

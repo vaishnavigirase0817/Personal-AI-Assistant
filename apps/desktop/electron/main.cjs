@@ -204,6 +204,7 @@ const shortcutManager = createShortcutManager({
   onTriggerMode: focusAndSendModeShortcut,
 });
 const nativeVoiceManager = createNativeVoiceManager({
+  winRtCacheDir: path.join(app.getPath('userData'), 'voice-bin'),
   onPhaseChange: (phase) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('assistant:voice-phase', { phase });
@@ -217,6 +218,11 @@ const nativeVoiceManager = createNativeVoiceManager({
   onAudioLevel: (level) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send('assistant:voice-audio', { level });
+    }
+  },
+  onMicStatus: (mic) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('assistant:voice-mic', mic);
     }
   },
 });
@@ -454,8 +460,22 @@ function registerIpcHandlers() {
         message: sessionCheck.reason,
       };
     }
-    const locale = payload && typeof payload.locale === 'string' ? payload.locale : 'en-US';
-    return nativeVoiceManager.startCapture({ locale });
+    const locale = payload && typeof payload.locale === 'string' ? payload.locale : 'auto';
+    const model = payload && typeof payload.model === 'string' ? payload.model : 'base.en';
+    const engineMode =
+      payload && typeof payload.engineMode === 'string' ? payload.engineMode : 'whisper';
+    return nativeVoiceManager.startCapture({ locale, model, engineMode });
+  });
+
+  ipcMain.handle('assistant:native-voice-finish', (event) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, finished: false };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return { ok: false, finished: false };
+    }
+    return nativeVoiceManager.finishActiveCapture();
   });
 
   ipcMain.handle('assistant:native-voice-cancel', (event) => {
@@ -463,6 +483,72 @@ function registerIpcHandlers() {
       return { ok: false, cancelled: false };
     }
     return nativeVoiceManager.cancelActiveCapture();
+  });
+
+  ipcMain.handle('assistant:voice-status', (event, payload) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, whisperReadyOffline: false, sapiFallbackAvailable: false };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return { ok: false, whisperReadyOffline: false, sapiFallbackAvailable: false };
+    }
+    const model = payload && typeof payload.model === 'string' ? payload.model : 'base.en';
+    return nativeVoiceManager.getVoiceEngineStatus({ model });
+  });
+
+  ipcMain.handle('assistant:voice-setup', async (event, payload) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, errorCode: 'unauthorized_sender', message: 'Unauthorized IPC sender.' };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return { ok: false, errorCode: 'session_locked', message: sessionCheck.reason };
+    }
+    const model = payload && typeof payload.model === 'string' ? payload.model : 'base.en';
+    return nativeVoiceManager.setupWhisperEngine({ model });
+  });
+
+  ipcMain.handle('assistant:check-mic', (event) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, available: false, name: '', volume: -1, muted: false };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return { ok: false, available: false, name: '', volume: -1, muted: false };
+    }
+    return nativeVoiceManager.checkMicrophoneStatus();
+  });
+
+  ipcMain.handle('assistant:boost-mic', (event, payload) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, available: false, name: '', volume: -1, muted: false };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return { ok: false, available: false, name: '', volume: -1, muted: false };
+    }
+    const target = payload && typeof payload.targetVolume === 'number' ? payload.targetVolume : 85;
+    return nativeVoiceManager.boostMicrophoneVolume(target);
+  });
+
+  ipcMain.handle('assistant:open-sound-settings', async (event) => {
+    if (!isAuthorizedSender(event)) {
+      return { ok: false, error: 'Unauthorized IPC sender.' };
+    }
+    const sessionCheck = sessionAuth.requireAuthorizedSession();
+    if (!sessionCheck.authorized) {
+      return { ok: false, error: sessionCheck.reason };
+    }
+    if (process.platform !== 'win32') {
+      return { ok: false, error: 'Windows Sound Settings are only available on Windows.' };
+    }
+    try {
+      await shell.openExternal('ms-settings:sound');
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error?.message || 'Unable to open Windows Sound Settings.' };
+    }
   });
 
   ipcMain.handle('assistant:open-speech-settings', async (event) => {
@@ -816,6 +902,9 @@ if (!gotSingleInstanceLock) {
     registerIpcHandlers();
     shortcutManager.applyShortcuts();
     createMainWindow();
+    setTimeout(() => {
+      nativeVoiceManager.warmUpEngine().catch(() => {});
+    }, 1200);
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -825,7 +914,7 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('will-quit', () => {
-    nativeVoiceManager.cancelActiveCapture();
+    nativeVoiceManager.dispose();
     shortcutManager.unregisterAll();
   });
 

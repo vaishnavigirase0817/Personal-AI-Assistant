@@ -23,6 +23,10 @@ export function VoiceWorkspace({
   executionStage = 'idle',
   wakeWordEnabled,
   preferredLocale,
+  voiceModel = 'base.en',
+  voiceEngineStatus = null,
+  onChangeLocale,
+  onSetupWhisper,
   reducedMotion,
   activeExecutionMessage,
   shortcuts,
@@ -40,8 +44,11 @@ export function VoiceWorkspace({
   onOpenSettings,
   onLogout,
 }) {
-  const [voicePhase, setVoicePhase] = useState('idle'); // 'idle' | 'listening' | 'processing' | 'error'
+  const [voicePhase, setVoicePhase] = useState('idle'); // 'idle' | 'preparing' | 'listening' | 'processing' | 'error'
   const [micAudioLevel, setMicAudioLevel] = useState(0);
+  const [micStatus, setMicStatus] = useState(voiceEngineStatus?.microphone || null);
+  const [isBoostingMic, setIsBoostingMic] = useState(false);
+  const [isSettingUpWhisper, setIsSettingUpWhisper] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [transcriptPreview, setTranscriptPreview] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
@@ -65,6 +72,17 @@ export function VoiceWorkspace({
   }, []);
 
   useEffect(() => {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (desktopApi && typeof desktopApi.checkMicrophoneStatus === 'function') {
+      desktopApi
+        .checkMicrophoneStatus()
+        .then((info) => {
+          if (info && info.available) {
+            setMicStatus(info);
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       if (captureRef.current) {
         captureRef.current.abort();
@@ -88,8 +106,17 @@ export function VoiceWorkspace({
     }
   }, [activeExecutionMessage, status, isMuted]);
 
-  async function handleToggleMicrophone() {
-    if (voicePhase === 'listening' || voicePhase === 'processing') {
+  async function handleToggleMicrophone(options = {}) {
+    const requestedEngineMode =
+      options && typeof options === 'object' && options.engineMode === 'sapi-fallback'
+        ? 'sapi-fallback'
+        : 'whisper';
+
+    if (voicePhase === 'listening') {
+      captureRef.current?.stop();
+      return;
+    }
+    if (voicePhase === 'preparing' || voicePhase === 'processing') {
       startingCaptureRef.current = false;
       stopActiveCapture();
       return;
@@ -105,16 +132,27 @@ export function VoiceWorkspace({
     setTranscriptPreview('');
 
     try {
-      setVoicePhase('listening');
+      setVoicePhase(capabilities.hasNativeDesktopVoice ? 'preparing' : 'listening');
       captureRef.current = await startLiveVoiceCapture({
-        locale: preferredLocale || 'en-US',
+        locale: preferredLocale || 'auto',
+        model: voiceModel || 'base.en',
+        engineMode: requestedEngineMode,
         onPhase: (nextPhase) => {
-          if (nextPhase === 'listening' || nextPhase === 'processing') {
+          if (
+            nextPhase === 'preparing' ||
+            nextPhase === 'listening' ||
+            nextPhase === 'processing'
+          ) {
             setVoicePhase(nextPhase);
           }
         },
         onAudioLevel: (lvl) => {
           setMicAudioLevel(lvl);
+        },
+        onMicStatus: (info) => {
+          if (info && typeof info === 'object') {
+            setMicStatus(info);
+          }
         },
         onInterim: (interim) => {
           setTranscriptPreview(interim);
@@ -149,7 +187,9 @@ export function VoiceWorkspace({
           captureRef.current = null;
           setMicAudioLevel(0);
           setVoicePhase((prev) =>
-            prev === 'listening' || prev === 'processing' ? 'idle' : prev,
+            prev === 'preparing' || prev === 'listening' || prev === 'processing'
+              ? 'idle'
+              : prev,
           );
         },
       });
@@ -166,6 +206,53 @@ export function VoiceWorkspace({
     const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
     if (desktopApi && typeof desktopApi.openSpeechPrivacySettings === 'function') {
       await desktopApi.openSpeechPrivacySettings();
+    }
+  }
+
+  async function handleBoostMicrophone() {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (!desktopApi || typeof desktopApi.boostMicrophoneVolume !== 'function' || isBoostingMic) {
+      return;
+    }
+    setIsBoostingMic(true);
+    try {
+      const updated = await desktopApi.boostMicrophoneVolume(85);
+      if (updated && updated.available) {
+        setMicStatus(updated);
+        if (updated.ok) {
+          setVoiceNotice('');
+          setVoiceErrorCode('');
+        }
+      }
+    } catch {
+      // Non-fatal
+    } finally {
+      setIsBoostingMic(false);
+    }
+  }
+
+  async function handleOpenSoundSettings() {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (desktopApi && typeof desktopApi.openSoundSettings === 'function') {
+      await desktopApi.openSoundSettings();
+    }
+  }
+
+  async function handleSetupWhisperClick() {
+    if (!onSetupWhisper || isSettingUpWhisper) {
+      return;
+    }
+    setIsSettingUpWhisper(true);
+    try {
+      const res = await onSetupWhisper(voiceModel || 'base.en');
+      if (res?.ok) {
+        setVoiceErrorCode('');
+        setVoiceNotice(res.message || 'Offline Whisper speech model is ready.');
+      } else {
+        setVoiceNotice(res?.message || 'Unable to set up offline Whisper model.');
+      }
+    } finally {
+      setIsSettingUpWhisper(false);
     }
   }
 
@@ -212,7 +299,51 @@ export function VoiceWorkspace({
         </div>
 
         <div className="voice-topbar__right">
-          <div className="privacy-pill" title="Microphone stays off until you start listening">
+          {hasDesktopBridge && (
+            <span
+              className="voice-locale-pill"
+              title={
+                voiceEngineStatus?.whisperReadyOffline
+                  ? `Primary speech engine: Offline Whisper (${voiceEngineStatus.whisperModel || voiceModel})`
+                  : 'Offline Whisper setup status'
+              }
+            >
+              <span className="voice-locale-pill__label">Engine</span>
+              <strong>
+                {voiceEngineStatus?.whisperReadyOffline
+                  ? `Whisper (${voiceEngineStatus.whisperModel || voiceModel})`
+                  : voiceEngineStatus
+                    ? 'Whisper Setup Needed'
+                    : `Whisper (${voiceModel})`}
+              </strong>
+            </span>
+          )}
+
+          {hasDesktopBridge && (
+            <label className="voice-locale-pill" title="Speech recognition accent and language">
+              <span className="voice-locale-pill__label">Lang</span>
+              <select
+                className="voice-locale-pill__select"
+                value={preferredLocale || 'auto'}
+                onChange={(e) => onChangeLocale?.(e.target.value)}
+                aria-label="Speech recognition language"
+              >
+                <option value="auto">Auto (System)</option>
+                <option value="en-IN">English (India)</option>
+                <option value="en-US">English (US)</option>
+                <option value="en-GB">English (UK)</option>
+              </select>
+            </label>
+          )}
+
+          <div
+            className="privacy-pill"
+            title={
+              micStatus?.name
+                ? `${micStatus.name} (Windows input volume: ${micStatus.volume}%)`
+                : 'Microphone stays off until you start listening'
+            }
+          >
             <span
               className={`privacy-pill__dot ${
                 voicePhase === 'listening' ? 'privacy-pill__dot--live' : ''
@@ -220,17 +351,23 @@ export function VoiceWorkspace({
               aria-hidden="true"
             />
             <span>
-              {voicePhase === 'listening'
-                ? micAudioLevel > 1
-                  ? `Microphone Live (${micAudioLevel}%)`
-                  : 'Microphone Live'
-                : voicePhase === 'processing'
-                  ? 'Processing Speech'
-                  : voiceDisplay.label !== 'Idle'
-                    ? voiceDisplay.label
-                    : wakeWordEnabled
-                      ? 'Wake phrase "ASTRIX" required'
-                      : 'Mic Standby'}
+              {voicePhase === 'preparing'
+                ? 'Starting Mic...'
+                : voicePhase === 'listening'
+                  ? micAudioLevel > 1
+                    ? `Microphone Live (${micAudioLevel}%)`
+                    : 'Microphone Live'
+                  : voicePhase === 'processing'
+                    ? 'Processing Speech'
+                    : voiceDisplay.label !== 'Idle'
+                      ? voiceDisplay.label
+                      : micStatus?.available && micStatus.volume >= 0
+                        ? micStatus.muted
+                          ? 'Mic Muted'
+                          : `Mic Ready (${micStatus.volume}%)`
+                        : wakeWordEnabled
+                          ? 'Wake phrase "ASTRIX" required'
+                          : 'Mic Standby'}
             </span>
           </div>
 
@@ -270,7 +407,11 @@ export function VoiceWorkspace({
               voicePhase === 'listening' ? 'voice-orb-button--listening' : ''
             }`}
             onClick={handleToggleMicrophone}
-            aria-label={voicePhase === 'listening' ? 'Stop listening' : 'Start voice command'}
+            aria-label={
+              voicePhase === 'preparing' || voicePhase === 'listening'
+                ? 'Stop listening'
+                : 'Start voice command'
+            }
           >
             <AssistantCore
               status={effectiveCoreStatus}
@@ -288,10 +429,64 @@ export function VoiceWorkspace({
             </div>
           )}
 
+          {hasDesktopBridge && micStatus?.available && (micStatus.muted || (micStatus.volume >= 0 && micStatus.volume < 55)) && !voiceNotice && (
+            <div className="voice-notice" role="status">
+              <p>
+                {micStatus.muted
+                  ? `Windows microphone (${micStatus.name}) is currently muted.`
+                  : `Your Windows microphone (${micStatus.name}) input volume is low (${micStatus.volume}%), which can cause missed or misheard speech.`}
+              </p>
+              <div className="voice-notice__actions">
+                <button
+                  type="button"
+                  className="voice-notice__action-btn"
+                  onClick={handleBoostMicrophone}
+                  disabled={isBoostingMic}
+                >
+                  {isBoostingMic
+                    ? 'Adjusting Mic...'
+                    : micStatus.muted
+                      ? 'Unmute & Set Mic to 85%'
+                      : 'Boost Mic Volume to 85%'}
+                </button>
+                <button
+                  type="button"
+                  className="voice-notice__action-btn"
+                  onClick={handleOpenSoundSettings}
+                >
+                  Open Windows Sound Settings
+                </button>
+              </div>
+            </div>
+          )}
+
           {voiceNotice && (
             <div className="voice-notice" role="status">
               <p>{voiceNotice}</p>
               <div className="voice-notice__actions">
+                {(voiceErrorCode === 'whisper-model-missing' ||
+                  voiceErrorCode === 'whisper-unavailable') &&
+                  hasDesktopBridge && (
+                    <>
+                      <button
+                        type="button"
+                        className="voice-notice__action-btn"
+                        onClick={handleSetupWhisperClick}
+                        disabled={isSettingUpWhisper}
+                      >
+                        {isSettingUpWhisper
+                          ? 'Setting up Whisper...'
+                          : 'Setup Offline Whisper Model'}
+                      </button>
+                      <button
+                        type="button"
+                        className="voice-notice__action-btn"
+                        onClick={() => handleToggleMicrophone({ engineMode: 'sapi-fallback' })}
+                      >
+                        Use SAPI Command Fallback (Short Commands)
+                      </button>
+                    </>
+                  )}
                 {voiceErrorCode === 'speech-privacy-required' && hasDesktopBridge && (
                   <button
                     type="button"
@@ -299,6 +494,25 @@ export function VoiceWorkspace({
                     onClick={handleOpenSpeechSettings}
                   >
                     Open Windows Speech Settings
+                  </button>
+                )}
+                {hasDesktopBridge && micStatus?.available && (micStatus.muted || (micStatus.volume >= 0 && micStatus.volume < 55)) && (
+                  <button
+                    type="button"
+                    className="voice-notice__action-btn"
+                    onClick={handleBoostMicrophone}
+                    disabled={isBoostingMic}
+                  >
+                    {isBoostingMic ? 'Adjusting Mic...' : 'Boost Mic Volume to 85%'}
+                  </button>
+                )}
+                {(voiceErrorCode === 'audio-capture' || voiceErrorCode === 'not-allowed') && hasDesktopBridge && (
+                  <button
+                    type="button"
+                    className="voice-notice__action-btn"
+                    onClick={handleOpenSoundSettings}
+                  >
+                    Open Windows Sound Settings
                   </button>
                 )}
                 <button
@@ -329,17 +543,21 @@ export function VoiceWorkspace({
           <button
             type="button"
             className={`voice-ctrl-btn voice-ctrl-btn--primary ${
-              voicePhase === 'listening' || voicePhase === 'processing'
+              voicePhase === 'preparing' ||
+              voicePhase === 'listening' ||
+              voicePhase === 'processing'
                 ? 'voice-ctrl-btn--active'
                 : ''
             }`}
             onClick={handleToggleMicrophone}
           >
-            {voicePhase === 'listening'
-              ? 'Stop Listening'
-              : voicePhase === 'processing'
-                ? 'Processing Speech...'
-                : 'Start Listening'}
+            {voicePhase === 'preparing'
+              ? 'Starting Mic...'
+              : voicePhase === 'listening'
+                ? 'Finish & Run'
+                : voicePhase === 'processing'
+                  ? 'Transcribing...'
+                  : 'Start Listening'}
           </button>
 
           <button
@@ -354,7 +572,12 @@ export function VoiceWorkspace({
             type="button"
             className="voice-ctrl-btn voice-ctrl-btn--danger"
             onClick={handleStopOrCancel}
-            disabled={voicePhase !== 'listening' && voicePhase !== 'processing' && status === 'Idle'}
+            disabled={
+              voicePhase !== 'preparing' &&
+              voicePhase !== 'listening' &&
+              voicePhase !== 'processing' &&
+              status === 'Idle'
+            }
           >
             Cancel Task
           </button>

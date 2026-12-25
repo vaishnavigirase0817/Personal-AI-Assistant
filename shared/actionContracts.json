@@ -69,7 +69,8 @@
         "chrome": { "label": "Google Chrome" },
         "edge": { "label": "Microsoft Edge" },
         "vscode": { "label": "Visual Studio Code" },
-        "antigravity": { "label": "Antigravity IDE" }
+        "antigravity": { "label": "Antigravity IDE" },
+        "camera": { "label": "Camera" }
       }
     },
     "open_app_or_web": {

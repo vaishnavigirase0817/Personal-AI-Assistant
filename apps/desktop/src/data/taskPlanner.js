@@ -28,6 +28,7 @@ const KNOWN_SITE_URLS = {
 const APP_KEYWORDS = {
   vscode: ['vs code', 'vscode', 'visual studio code'],
   antigravity: ['antigravity', 'antigravity ide'],
+  camera: ['camera', 'windows camera', 'webcam'],
   chrome: ['google chrome', 'chrome'],
   edge: ['microsoft edge', 'edge'],
   notepad: ['notepad'],
@@ -888,7 +889,11 @@ function buildSingleExecutionPlan(rawInput) {
 export function buildExecutionPlan(rawInput) {
   const sanitized = sanitizeUserMessageForDisplay(rawInput).trim();
   const strippedWake = stripWakePhrase(sanitized) || sanitized;
-  const text = strippedWake.replace(/[.!?]+$/, '').trim();
+  let text = strippedWake.replace(/[.!?]+$/, '').trim();
+  const dupMatch = text.match(/^(.{3,80}?)(?:[\s,;.?]+)\1(?:[\s,;.?]+\1)*$/i);
+  if (dupMatch && dupMatch[1]) {
+    text = dupMatch[1].trim();
+  }
   if (!text) {
     return null;
   }

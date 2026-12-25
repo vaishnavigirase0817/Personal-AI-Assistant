@@ -104,6 +104,9 @@ function App() {
   const [activeMode, setActiveMode] = useState('select'); // 'select' | 'voice' | 'chat'
   const [preferredMode, setPreferredMode] = useState(null); // 'voice' | 'chat' | null
   const [wakeWordEnabled, setWakeWordEnabled] = useState(false);
+  const [voiceLocale, setVoiceLocale] = useState('auto');
+  const [voiceModel, setVoiceModel] = useState('base.en');
+  const [voiceEngineStatus, setVoiceEngineStatus] = useState(null);
   const [shortcuts, setShortcuts] = useState(DEFAULT_SHORTCUTS);
 
   const timersRef = useRef([]);
@@ -177,6 +180,9 @@ function App() {
     setActiveMode('select');
     setPreferredMode(null);
     setWakeWordEnabled(false);
+    setVoiceLocale('auto');
+    setVoiceModel('base.en');
+    setVoiceEngineStatus(null);
     setShortcuts(DEFAULT_SHORTCUTS);
     setBackendNotice('');
     clearElectronSession();
@@ -266,6 +272,15 @@ function App() {
         }
         if (prefs?.voiceSettings) {
           setWakeWordEnabled(Boolean(prefs.voiceSettings.wakeWordEnabled));
+          if (typeof prefs.voiceSettings.preferredLocale === 'string' && prefs.voiceSettings.preferredLocale) {
+            setVoiceLocale(prefs.voiceSettings.preferredLocale);
+          }
+          if (
+            prefs.voiceSettings.whisperModel === 'base.en' ||
+            prefs.voiceSettings.whisperModel === 'small.en'
+          ) {
+            setVoiceModel(prefs.voiceSettings.whisperModel);
+          }
         }
         if (prefs?.interfaceSettings) {
           setReducedMotion(Boolean(prefs.interfaceSettings.reducedMotion));
@@ -1125,12 +1140,96 @@ function App() {
         voiceSettings: {
           enabled: nextValue,
           wakeWordEnabled: nextValue,
-          preferredLocale: 'en-US',
+          preferredLocale: voiceLocale || 'auto',
+          whisperModel: voiceModel,
         },
       });
     } catch {
       // Ignore when offline
     }
+  }
+
+  async function handleChangeVoiceLocale(nextLocale) {
+    const safeLocale = typeof nextLocale === 'string' && nextLocale ? nextLocale : 'auto';
+    setVoiceLocale(safeLocale);
+    try {
+      await apiClient.updatePreferences({
+        voiceSettings: {
+          enabled: wakeWordEnabled,
+          wakeWordEnabled,
+          preferredLocale: safeLocale,
+          whisperModel: voiceModel,
+        },
+      });
+    } catch {
+      // Ignore when offline
+    }
+  }
+
+  const refreshVoiceEngineStatus = useCallback(async (modelOverride = voiceModel) => {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (!desktopApi || typeof desktopApi.getVoiceEngineStatus !== 'function') {
+      return null;
+    }
+    try {
+      const statusRes = await desktopApi.getVoiceEngineStatus({ model: modelOverride });
+      if (statusRes?.ok) {
+        setVoiceEngineStatus(statusRes);
+      }
+      return statusRes;
+    } catch {
+      return null;
+    }
+  }, [voiceModel]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      return undefined;
+    }
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (!desktopApi || typeof desktopApi.getVoiceEngineStatus !== 'function') {
+      return undefined;
+    }
+    let active = true;
+    desktopApi
+      .getVoiceEngineStatus({ model: voiceModel })
+      .then((statusRes) => {
+        if (active && statusRes?.ok) {
+          setVoiceEngineStatus(statusRes);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [authStatus, voiceModel]);
+
+  async function handleChangeVoiceModel(nextModel) {
+    const safeModel = nextModel === 'small.en' ? 'small.en' : 'base.en';
+    setVoiceModel(safeModel);
+    await refreshVoiceEngineStatus(safeModel);
+    try {
+      await apiClient.updatePreferences({
+        voiceSettings: {
+          enabled: wakeWordEnabled,
+          wakeWordEnabled,
+          preferredLocale: voiceLocale || 'auto',
+          whisperModel: safeModel,
+        },
+      });
+    } catch {
+      // Ignore when offline
+    }
+  }
+
+  async function handleSetupWhisper(modelOverride = voiceModel) {
+    const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
+    if (!desktopApi || typeof desktopApi.setupWhisperEngine !== 'function') {
+      return { ok: false, message: 'Whisper setup requires the Electron desktop app.' };
+    }
+    const res = await desktopApi.setupWhisperEngine({ model: modelOverride });
+    await refreshVoiceEngineStatus(modelOverride);
+    return res;
   }
 
   async function handleSaveShortcuts(nextShortcuts) {
@@ -1264,6 +1363,8 @@ function App() {
       permissions={permissions}
       preferredMode={preferredMode}
       wakeWordEnabled={wakeWordEnabled}
+      voiceModel={voiceModel}
+      voiceEngineStatus={voiceEngineStatus}
       shortcuts={shortcuts}
       onClose={() => setIsSettingsOpen(false)}
       onSaveProfile={handleSaveProfile}
@@ -1278,6 +1379,8 @@ function App() {
       onUpdatePermissions={handleUpdatePermissions}
       onChangePreferredMode={handleChangePreferredMode}
       onToggleWakeWord={handleToggleWakeWord}
+      onChangeVoiceModel={handleChangeVoiceModel}
+      onSetupWhisper={handleSetupWhisper}
       onSaveShortcuts={handleSaveShortcuts}
       onClearChat={handleClearChat}
       onLogout={handleLogout}
@@ -1309,7 +1412,11 @@ function App() {
           status={status}
           executionStage={executionStage}
           wakeWordEnabled={wakeWordEnabled}
-          preferredLocale="en-US"
+          preferredLocale={voiceLocale}
+          voiceModel={voiceModel}
+          voiceEngineStatus={voiceEngineStatus}
+          onChangeLocale={handleChangeVoiceLocale}
+          onSetupWhisper={handleSetupWhisper}
           reducedMotion={reducedMotion}
           activeExecutionMessage={latestAssistantMessage}
           shortcuts={shortcuts}

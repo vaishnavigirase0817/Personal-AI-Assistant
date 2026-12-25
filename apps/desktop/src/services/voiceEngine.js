@@ -7,6 +7,13 @@ export function deriveVoiceDisplayState({
   executionStage = 'idle',
   activeExecutionMessage = null,
 } = {}) {
+  if (voicePhase === 'preparing') {
+    return {
+      coreStatus: 'Thinking',
+      label: 'Preparing mic',
+      headline: 'Starting Microphone — wait before speaking...',
+    };
+  }
   if (voicePhase === 'listening') {
     return { coreStatus: 'Listening', label: 'Listening', headline: 'Listening for your voice command...' };
   }
@@ -19,11 +26,23 @@ export function deriveVoiceDisplayState({
     }
     if (
       voiceErrorCode === 'speech-privacy-required' ||
+      voiceErrorCode === 'whisper-unavailable' ||
+      voiceErrorCode === 'whisper-model-missing' ||
       voiceErrorCode === 'network' ||
       voiceErrorCode === 'unsupported_platform' ||
       voiceErrorCode === 'missing_script'
     ) {
-      return { coreStatus: 'Idle', label: 'Speech recognition unavailable', headline: 'Speech recognition unavailable' };
+      return {
+        coreStatus: 'Idle',
+        label:
+          voiceErrorCode === 'whisper-unavailable' || voiceErrorCode === 'whisper-model-missing'
+            ? 'Offline Whisper unavailable'
+            : 'Speech recognition unavailable',
+        headline:
+          voiceErrorCode === 'whisper-unavailable' || voiceErrorCode === 'whisper-model-missing'
+            ? 'Offline Whisper is not ready — setup Whisper or use SAPI fallback'
+            : 'Speech recognition unavailable',
+      };
     }
     return { coreStatus: 'Idle', label: 'Failed', headline: 'Voice capture failed — retry or use Command mode' };
   }
@@ -103,8 +122,36 @@ export function inspectVoiceCapabilities(
   };
 }
 
+export function normalizeSpokenBrandTokens(text) {
+  if (typeof text !== 'string' || !text) {
+    return '';
+  }
+  return text
+    .replace(/\bchat\s+gpt\b/gi, 'ChatGPT')
+    .replace(/\bjava\s+script\b/gi, 'JavaScript')
+    .replace(/\bwhats\s+app\b/gi, 'WhatsApp')
+    .replace(/\byou\s+tube\b/gi, 'YouTube')
+    .replace(/\bgit\s+hub\b/gi, 'GitHub')
+    .replace(/\bv\s*s\s+code\b/gi, 'VS Code')
+    .replace(/\banti[\s-]+gravity\b/gi, 'Antigravity')
+    .replace(/\basterix\b/gi, 'ASTRIX');
+}
+
+export function collapseRepeatedSpokenPhrase(text) {
+  const clean = typeof text === 'string' ? text.trim() : '';
+  if (!clean) {
+    return '';
+  }
+  const repMatch = clean.match(/^(.{3,80}?)(?:[\s,;.?]+)\1(?:[\s,;.?]+\1)*[.!?]*$/i);
+  if (repMatch && repMatch[1]) {
+    return repMatch[1].trim();
+  }
+  return clean;
+}
+
 export function parseSpokenTranscript(rawTranscript, { wakeWordRequired = false } = {}) {
-  const trimmed = typeof rawTranscript === 'string' ? rawTranscript.trim() : '';
+  const normalized = normalizeSpokenBrandTokens(rawTranscript);
+  const trimmed = collapseRepeatedSpokenPhrase(normalized);
   if (!trimmed) {
     return { ignored: true, commandText: '', reason: 'No speech detected.' };
   }
@@ -120,7 +167,7 @@ export function parseSpokenTranscript(rawTranscript, { wakeWordRequired = false 
         reason: 'Wake word "ASTRIX" was not spoken at the start of the command.',
       };
     }
-    const commandAfterWake = (match[1] || '').trim();
+    const commandAfterWake = collapseRepeatedSpokenPhrase((match[1] || '').trim());
     if (!commandAfterWake) {
       return {
         ignored: true,
@@ -131,7 +178,7 @@ export function parseSpokenTranscript(rawTranscript, { wakeWordRequired = false 
     return { ignored: false, commandText: commandAfterWake, wakeDetected: true };
   }
 
-  const cleaned = match && match[1] ? match[1].trim() : trimmed;
+  const cleaned = collapseRepeatedSpokenPhrase(match && match[1] ? match[1].trim() : trimmed);
   return {
     ignored: false,
     commandText: cleaned,
@@ -141,6 +188,10 @@ export function parseSpokenTranscript(rawTranscript, { wakeWordRequired = false 
 
 export function mapSpeechError(errorCode) {
   switch (errorCode) {
+    case 'whisper-unavailable':
+      return 'Offline Whisper runtime is unavailable. Verify local setup or use the restricted SAPI command fallback for short preset commands.';
+    case 'whisper-model-missing':
+      return 'Offline Whisper speech model is not downloaded yet. Click Setup Offline Whisper Model or use the restricted SAPI command fallback for short preset commands.';
     case 'speech-privacy-required':
       return 'Windows Online Speech Recognition is turned off. Open Windows Speech Settings, enable "Online speech recognition", then tap Start Listening again.';
     case 'not-allowed':
@@ -185,9 +236,12 @@ export function cancelSpokenAudio() {
 }
 
 export async function startLiveVoiceCapture({
-  locale = 'en-US',
+  locale = 'auto',
+  model = 'base.en',
+  engineMode = 'whisper',
   onInterim,
   onAudioLevel,
+  onMicStatus,
   onPhase,
   onFinal,
   onError,
@@ -224,16 +278,27 @@ export async function startLiveVoiceCapture({
             }
           })
         : () => {};
+    const unsubscribeMic =
+      typeof win.desktopAPI.onNativeVoiceMic === 'function'
+        ? win.desktopAPI.onNativeVoiceMic((payload) => {
+            if (!cancelled && payload) {
+              onMicStatus?.(payload);
+            }
+          })
+        : () => {};
     const cleanupSubscriptions = () => {
       unsubscribePhase();
       unsubscribeInterim();
       unsubscribeAudio();
+      unsubscribeMic();
     };
 
-    onPhase?.('listening');
+    onPhase?.(
+      typeof win.desktopAPI.onNativeVoicePhase === 'function' ? 'preparing' : 'listening',
+    );
 
     win.desktopAPI
-      .startNativeVoiceCapture({ locale })
+      .startNativeVoiceCapture({ locale, model, engineMode })
       .then((res) => {
         cleanupSubscriptions();
         if (cancelled || res?.status === 'aborted' || res?.errorCode === 'aborted') {
@@ -267,13 +332,17 @@ export async function startLiveVoiceCapture({
 
     return {
       stop() {
+        if (typeof win.desktopAPI.finishNativeVoiceCapture === 'function') {
+          win.desktopAPI.finishNativeVoiceCapture().catch(() => {});
+          return;
+        }
         cancelled = true;
         cleanupSubscriptions();
         win.desktopAPI.cancelNativeVoiceCapture?.().catch(() => {});
       },
       abort() {
         cancelled = true;
-        unsubscribePhase();
+        cleanupSubscriptions();
         win.desktopAPI.cancelNativeVoiceCapture?.().catch(() => {});
       },
     };

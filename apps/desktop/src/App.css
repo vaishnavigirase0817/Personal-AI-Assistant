@@ -2155,6 +2155,33 @@
   background: #f0f9ff;
 }
 
+.voice-locale-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.voice-locale-pill__label {
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.voice-locale-pill__select {
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+
 .voice-controls-dock {
   display: flex;
   flex-wrap: wrap;

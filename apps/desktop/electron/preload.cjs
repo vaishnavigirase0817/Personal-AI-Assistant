@@ -15,9 +15,27 @@ contextBridge.exposeInMainWorld(
     clearSession: () => ipcRenderer.invoke('assistant:clear-session'),
     startNativeVoiceCapture: (options) =>
       ipcRenderer.invoke('assistant:native-voice-capture', {
-        locale: options && typeof options.locale === 'string' ? options.locale : 'en-US',
+        locale: options && typeof options.locale === 'string' ? options.locale : 'auto',
+        model: options && typeof options.model === 'string' ? options.model : 'base.en',
+        engineMode:
+          options && typeof options.engineMode === 'string' ? options.engineMode : 'whisper',
       }),
+    finishNativeVoiceCapture: () => ipcRenderer.invoke('assistant:native-voice-finish'),
     cancelNativeVoiceCapture: () => ipcRenderer.invoke('assistant:native-voice-cancel'),
+    getVoiceEngineStatus: (options) =>
+      ipcRenderer.invoke('assistant:voice-status', {
+        model: options && typeof options.model === 'string' ? options.model : 'base.en',
+      }),
+    setupWhisperEngine: (options) =>
+      ipcRenderer.invoke('assistant:voice-setup', {
+        model: options && typeof options.model === 'string' ? options.model : 'base.en',
+      }),
+    checkMicrophoneStatus: () => ipcRenderer.invoke('assistant:check-mic'),
+    boostMicrophoneVolume: (targetVolume = 85) =>
+      ipcRenderer.invoke('assistant:boost-mic', {
+        targetVolume: typeof targetVolume === 'number' ? targetVolume : 85,
+      }),
+    openSoundSettings: () => ipcRenderer.invoke('assistant:open-sound-settings'),
     onNativeVoicePhase: (callback) => {
       if (typeof callback !== 'function') {
         return () => {};
@@ -41,6 +59,14 @@ contextBridge.exposeInMainWorld(
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on('assistant:voice-audio', listener);
       return () => ipcRenderer.removeListener('assistant:voice-audio', listener);
+    },
+    onNativeVoiceMic: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:voice-mic', listener);
+      return () => ipcRenderer.removeListener('assistant:voice-mic', listener);
     },
     openSpeechPrivacySettings: () => ipcRenderer.invoke('assistant:open-speech-settings'),
     getShortcuts: () => ipcRenderer.invoke('assistant:get-shortcuts'),

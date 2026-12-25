@@ -38,6 +38,7 @@ function Build-AstrixGrammars {
   $wakeChoices = New-Object System.Speech.Recognition.Choices @("Astrix", "Hey Astrix")
   $openVerbs = New-Object System.Speech.Recognition.Choices @("open", "launch", "start", "show")
   $targets = New-Object System.Speech.Recognition.Choices @(
+    "Camera", "Windows Camera", "Webcam",
     "Chrome", "Google Chrome", "Instagram", "WhatsApp", "ChatGPT",
     "VS Code", "Visual Studio Code", "Antigravity", "Antigravity IDE",
     "Notepad", "Calculator", "Paint", "Edge", "Microsoft Edge", "File Explorer",
@@ -107,9 +108,9 @@ function Build-AstrixGrammars {
     }
   }
 
-  $dict = New-Object System.Speech.Recognition.DictationGrammar
-  $dict.Weight = 0.45
-  $null = $list.Add($dict)
+  # Note: Standalone DictationGrammar is intentionally omitted here because SAPI v8.0
+  # free-form dictation hallucinates unrelated phrases on ambient laptop mic noise.
+  # Command & wildcard patterns above handle structured voice commands cleanly.
   return $list
 }
 
@@ -123,8 +124,12 @@ try {
   }
 
   $chosenRec = $null
-  if ($Locale) {
+  if ($Locale -and $Locale -ne "auto") {
     $chosenRec = $installed | Where-Object { $_.Culture.Name -ieq $Locale } | Select-Object -First 1
+  }
+  if (-not $chosenRec) {
+    $sysCulture = [System.Globalization.CultureInfo]::CurrentCulture.Name
+    $chosenRec = $installed | Where-Object { $_.Culture.Name -ieq $sysCulture } | Select-Object -First 1
   }
   if (-not $chosenRec) {
     $chosenRec = $installed | Where-Object { $_.Culture.TwoLetterISOLanguageName -ieq "en" } | Select-Object -First 1
@@ -141,10 +146,20 @@ try {
       $recognizer.LoadGrammar($grammar)
     }
 
+    # Keep SAPI fallback conservative enough to reject noise/mismatched guesses
+    foreach ($setting in @(
+      @("CFGConfidenceRejectionThreshold", 48),
+      @("LowConfidenceThreshold", 30),
+      @("ResponseSpeed", 140),
+      @("ComplexResponseSpeed", 260)
+    )) {
+      try { $recognizer.UpdateRecognizerSetting($setting[0], [int]$setting[1]) } catch {}
+    }
+
     $recognizer.InitialSilenceTimeout = [TimeSpan]::FromSeconds(10)
-    $recognizer.BabbleTimeout = [TimeSpan]::FromSeconds(12)
-    $recognizer.EndSilenceTimeout = [TimeSpan]::FromSeconds(1.0)
-    $recognizer.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromSeconds(1.4)
+    $recognizer.BabbleTimeout = [TimeSpan]::FromSeconds(14)
+    $recognizer.EndSilenceTimeout = [TimeSpan]::FromSeconds(1.3)
+    $recognizer.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromSeconds(1.6)
 
     if ($WaveFile) {
       if (-not (Test-Path $WaveFile)) {
@@ -162,16 +177,18 @@ try {
     }
 
     $state = [hashtable]::Synchronized(@{
-      Completed      = $false
-      FinalText      = ""
-      BestHypothesis = ""
-      MaxAudioLevel  = 0
-      AudioSamples   = 0
-      SpeechDetected = $false
-      Rejected       = $false
-      ErrorMessage   = ""
-      LastLevelSent  = -1
-      LastSentTicks  = [int64]0
+      Completed          = $false
+      FinalText          = ""
+      BestHypothesis     = ""
+      RejectedText       = ""
+      RejectedConfidence = 0.0
+      MaxAudioLevel      = 0
+      AudioSamples       = 0
+      SpeechDetected     = $false
+      Rejected           = $false
+      ErrorMessage       = ""
+      LastLevelSent      = -1
+      LastSentTicks      = [int64]0
     })
     $queue = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
 
@@ -214,7 +231,18 @@ try {
     $null = $subs.Add($s4)
 
     $s5 = Register-ObjectEvent -InputObject $recognizer -EventName SpeechRecognitionRejected -MessageData @{ State = $state } -Action {
-      $Event.MessageData.State.Rejected = $true
+      $st = $Event.MessageData.State
+      $st.Rejected = $true
+      if ($EventArgs.Result -and $EventArgs.Result.Text) {
+        $st.RejectedText = $EventArgs.Result.Text.Trim()
+        $st.RejectedConfidence = [double]$EventArgs.Result.Confidence
+      } elseif ($EventArgs.Result -and $EventArgs.Result.Alternates.Count -gt 0) {
+        $alt = $EventArgs.Result.Alternates[0]
+        if ($alt -and $alt.Text) {
+          $st.RejectedText = $alt.Text.Trim()
+          $st.RejectedConfidence = [double]$alt.Confidence
+        }
+      }
     }
     $null = $subs.Add($s5)
 
@@ -252,6 +280,9 @@ try {
 
     $finalText = if ($state.FinalText) { $state.FinalText.Trim() } else { "" }
     $maxLvl = [int]$state.MaxAudioLevel
+    if (-not $finalText -and $state.RejectedText -and $state.RejectedConfidence -ge 0.50 -and $state.RejectedText -match '^(?:(?:hey\s+)?astrix\s+)?(?:open|launch|start|create|delete|remove|move|search|continue|pause|resume|cancel)\s+\S+') {
+      $finalText = $state.RejectedText
+    }
 
     if ($finalText) {
       Write-ResultJson -Ok $true -Status "recognized" -Transcript $finalText -ErrorCode "" -Message "Speech recognized." -MaxAudioLevel $maxLvl
@@ -260,7 +291,8 @@ try {
     } elseif (-not $WaveFile -and $state.AudioSamples -gt 5 -and $maxLvl -eq 0) {
       Write-ResultJson -Ok $false -Status "error" -Transcript "" -ErrorCode "audio-capture" -Message "Your microphone input level stayed at 0. Check whether your mic is muted or select your active microphone in Windows Sound Settings." -MaxAudioLevel 0
     } else {
-      Write-ResultJson -Ok $false -Status "no_speech" -Transcript "" -ErrorCode "no-speech" -Message "Could not detect a clear command. Speak clearly into your microphone and try again." -MaxAudioLevel $maxLvl
+      $hint = if ($state.BestHypothesis) { " (faintly heard: '" + $state.BestHypothesis + "')" } elseif ($state.RejectedText) { " (unclear audio: '" + $state.RejectedText + "')" } else { "" }
+      Write-ResultJson -Ok $false -Status "no_speech" -Transcript "" -ErrorCode "no-speech" -Message ("Could not detect a clear command" + $hint + ". Speak clearly closer to your microphone and try again.") -MaxAudioLevel $maxLvl
     }
   } finally {
     foreach ($sub in $subs) {
