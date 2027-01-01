@@ -1,7 +1,9 @@
-const { clampBoundsToWorkArea } = require('./runtimePreferences.cjs');
+const { MINI_SIZE_PRESETS, clampBoundsToWorkArea, sanitizeMiniSize } = require('./runtimePreferences.cjs');
 
-const MINI_WINDOW_WIDTH = 324;
-const MINI_WINDOW_HEIGHT = 70;
+const MINI_MINIMIZED_SIZE = 54;
+const MINI_EXPANDED_EXTRA_HEIGHT = 226;
+const MINI_WINDOW_WIDTH = MINI_SIZE_PRESETS.medium.width;
+const MINI_WINDOW_HEIGHT = MINI_SIZE_PRESETS.medium.height;
 
 function createTrayAndBackgroundManager({
   app,
@@ -30,6 +32,7 @@ function createTrayAndBackgroundManager({
   let liveState = {
     phase: 'standby',
     statusText: 'Background Ready',
+    expanded: false,
   };
 
   function resolveIconDataUrl() {
@@ -50,16 +53,46 @@ function createTrayAndBackgroundManager({
     return cachedIconDataUrl;
   }
 
+  function getTargetMiniDimensions() {
+    const prefs = preferencesStore.get();
+    if (prefs.miniMinimized) {
+      return { width: MINI_MINIMIZED_SIZE, height: MINI_MINIMIZED_SIZE };
+    }
+    const base =
+      prefs.miniSizePreset === 'custom'
+        ? sanitizeMiniSize(prefs.miniCustomSize)
+        : MINI_SIZE_PRESETS[prefs.miniSizePreset] || MINI_SIZE_PRESETS.medium;
+    return {
+      width: base.width,
+      height: liveState.expanded ? base.height + MINI_EXPANDED_EXTRA_HEIGHT : base.height,
+    };
+  }
+
+  function applyCurrentMiniBounds() {
+    if (!miniWindow || miniWindow.isDestroyed() || !screen) return;
+    const { width, height } = getTargetMiniDimensions();
+    const [curX, curY] = miniWindow.getPosition();
+    const disp = screen.getDisplayNearestPoint({ x: curX, y: curY });
+    const clamped = clampBoundsToWorkArea({ x: curX, y: curY }, disp?.workArea, { width, height });
+    miniWindow.setBounds({ x: clamped.x, y: clamped.y, width, height });
+  }
+
   function getSnapshot() {
     const prefs = preferencesStore.get();
     const locked = !isSessionUnlocked();
     return {
       phase: liveState.phase || 'standby',
       statusText: liveState.statusText || 'Background Ready',
+      lastResponse: liveState.lastResponse || '',
+      expanded: Boolean(liveState.expanded),
+      minimized: Boolean(prefs.miniMinimized),
+      sizePreset: prefs.miniSizePreset || 'medium',
+      customSize: prefs.miniCustomSize || MINI_SIZE_PRESETS.medium,
+      diag: liveState.diag || {},
       paused: prefs.miniAssistantPaused,
       muted: prefs.miniAssistantMuted,
       locked,
-      wakeEngineStage: 'manual_whisper_stage2',
+      wakeEngineStage: 'sherpa_onnx_stage3b',
       backgroundAssistantEnabled: prefs.backgroundAssistantEnabled,
       autoStartAtLogin: prefs.autoStartAtLogin,
       miniAssistantVisible: prefs.miniAssistantVisible,
@@ -105,16 +138,17 @@ function createTrayAndBackgroundManager({
       return null;
     }
 
+    const { width: initW, height: initH } = getTargetMiniDimensions();
     const primaryDisplay = screen.getPrimaryDisplay();
     const workArea = primaryDisplay?.workArea || { x: 0, y: 0, width: 1440, height: 900 };
     const safeBounds = clampBoundsToWorkArea(prefs.miniWindowBounds, workArea, {
-      width: MINI_WINDOW_WIDTH,
-      height: MINI_WINDOW_HEIGHT,
+      width: initW,
+      height: initH,
     });
 
     miniWindow = new BrowserWindow({
-      width: MINI_WINDOW_WIDTH,
-      height: MINI_WINDOW_HEIGHT,
+      width: initW,
+      height: initH,
       x: safeBounds.x,
       y: safeBounds.y,
       frame: false,
@@ -125,7 +159,7 @@ function createTrayAndBackgroundManager({
       skipTaskbar: true,
       alwaysOnTop: true,
       show: false,
-      backgroundColor: '#f8fafc',
+      transparent: true,
       title: 'ASTRIX Mini Assistant',
       icon: iconPath,
       webPreferences: {
@@ -154,10 +188,11 @@ function createTrayAndBackgroundManager({
     const persistMiniPosition = () => {
       if (!miniWindow || miniWindow.isDestroyed()) return;
       const [x, y] = miniWindow.getPosition();
+      const [w, h] = miniWindow.getSize();
       const disp = screen.getDisplayNearestPoint({ x, y });
       const clamped = clampBoundsToWorkArea({ x, y }, disp?.workArea, {
-        width: MINI_WINDOW_WIDTH,
-        height: MINI_WINDOW_HEIGHT,
+        width: w,
+        height: h,
       });
       preferencesStore.update({ miniWindowBounds: clamped });
     };
@@ -191,6 +226,12 @@ function createTrayAndBackgroundManager({
 
     miniWindow.on('closed', () => {
       miniWindow = null;
+    });
+
+    miniWindow.on('blur', () => {
+      if (liveState.expanded) {
+        setExpanded(false);
+      }
     });
 
     miniWindow.loadFile(miniHtmlPath).catch(() => {});
@@ -334,10 +375,142 @@ function createTrayAndBackgroundManager({
     }
   }
 
+  function setExpanded(expanded) {
+    const nextExpanded = Boolean(expanded);
+    liveState = { ...liveState, expanded: nextExpanded };
+    applyCurrentMiniBounds();
+    broadcastState();
+    return { ok: true, expanded: nextExpanded };
+  }
+
+  function setMinimized(minimized) {
+    const nextMin = Boolean(minimized);
+    if (nextMin) {
+      liveState = { ...liveState, expanded: false };
+    }
+    preferencesStore.update({ miniMinimized: nextMin });
+    applyCurrentMiniBounds();
+    broadcastState();
+    return { ok: true, minimized: nextMin };
+  }
+
+  function setSizePreset(preset) {
+    if (!MINI_SIZE_PRESETS[preset]) {
+      return { ok: false, error: 'Invalid size preset.' };
+    }
+    preferencesStore.update({
+      miniMinimized: false,
+      miniSizePreset: preset,
+      miniCustomSize: { ...MINI_SIZE_PRESETS[preset] },
+    });
+    applyCurrentMiniBounds();
+    broadcastState();
+    return { ok: true, sizePreset: preset };
+  }
+
+  let resizeOrigin = null;
+
+  function startResize() {
+    if (!miniWindow || miniWindow.isDestroyed() || !screen) return { ok: false };
+    const cursor = screen.getCursorScreenPoint();
+    const [w, h] = miniWindow.getSize();
+    resizeOrigin = { cursorX: cursor.x, cursorY: cursor.y, width: w, height: h };
+    return { ok: true };
+  }
+
+  function updateResize() {
+    if (!miniWindow || miniWindow.isDestroyed() || !screen || !resizeOrigin) return { ok: false };
+    const cursor = screen.getCursorScreenPoint();
+    const nextW = Math.min(540, Math.max(250, resizeOrigin.width + (cursor.x - resizeOrigin.cursorX)));
+    const extraH = liveState.expanded ? MINI_EXPANDED_EXTRA_HEIGHT : 0;
+    const baseH = Math.min(140, Math.max(58, resizeOrigin.height - extraH + (cursor.y - resizeOrigin.cursorY)));
+    const [winX, winY] = miniWindow.getPosition();
+    const disp = screen.getDisplayNearestPoint({ x: winX, y: winY });
+    const clamped = clampBoundsToWorkArea({ x: winX, y: winY }, disp?.workArea, {
+      width: nextW,
+      height: baseH + extraH,
+    });
+    miniWindow.setBounds({ x: clamped.x, y: clamped.y, width: nextW, height: baseH + extraH });
+    return { ok: true, width: nextW, height: baseH };
+  }
+
+  function endResize() {
+    resizeOrigin = null;
+    if (!miniWindow || miniWindow.isDestroyed()) return { ok: false };
+    const [w, h] = miniWindow.getSize();
+    const extraH = liveState.expanded ? MINI_EXPANDED_EXTRA_HEIGHT : 0;
+    const customSize = sanitizeMiniSize({ width: w, height: h - extraH });
+    preferencesStore.update({ miniSizePreset: 'custom', miniCustomSize: customSize });
+    broadcastState();
+    return { ok: true, customSize };
+  }
+
+  let dragOffset = null;
+
+  function startDrag() {
+    if (!miniWindow || miniWindow.isDestroyed() || !screen) return { ok: false };
+    const cursor = screen.getCursorScreenPoint();
+    const [winX, winY] = miniWindow.getPosition();
+    dragOffset = { dx: cursor.x - winX, dy: cursor.y - winY };
+    return { ok: true };
+  }
+
+  function updateDrag() {
+    if (!miniWindow || miniWindow.isDestroyed() || !screen || !dragOffset) return { ok: false };
+    const cursor = screen.getCursorScreenPoint();
+    const [curW, curH] = miniWindow.getSize();
+    const targetX = cursor.x - dragOffset.dx;
+    const targetY = cursor.y - dragOffset.dy;
+    const disp = screen.getDisplayNearestPoint(cursor);
+    const clamped = clampBoundsToWorkArea({ x: targetX, y: targetY }, disp?.workArea, {
+      width: curW,
+      height: curH,
+    });
+    miniWindow.setPosition(clamped.x, clamped.y);
+    return { ok: true, bounds: clamped };
+  }
+
+  function endDrag() {
+    dragOffset = null;
+    if (!miniWindow || miniWindow.isDestroyed() || !screen) return { ok: false };
+    const [x, y] = miniWindow.getPosition();
+    const [curW, curH] = miniWindow.getSize();
+    const disp = screen.getDisplayNearestPoint({ x, y });
+    const clamped = clampBoundsToWorkArea({ x, y }, disp?.workArea, { width: curW, height: curH });
+    preferencesStore.update({ miniWindowBounds: clamped });
+    return { ok: true, bounds: clamped };
+  }
+
+  function moveBy(dx, dy) {
+    if (!miniWindow || miniWindow.isDestroyed()) return { ok: false };
+    const [curX, curY] = miniWindow.getPosition();
+    const [curW, curH] = miniWindow.getSize();
+    const targetX = curX + Math.round(dx);
+    const targetY = curY + Math.round(dy);
+    const disp = screen.getDisplayNearestPoint({ x: targetX, y: targetY });
+    const clamped = clampBoundsToWorkArea({ x: targetX, y: targetY }, disp?.workArea, {
+      width: curW,
+      height: curH,
+    });
+    miniWindow.setPosition(clamped.x, clamped.y);
+    preferencesStore.update({ miniWindowBounds: clamped });
+    return { ok: true, bounds: clamped };
+  }
+
   return {
     ensureTray,
     createOrShowMiniWindow,
     hideMiniWindow,
+    setExpanded,
+    setMinimized,
+    setSizePreset,
+    startResize,
+    updateResize,
+    endResize,
+    startDrag,
+    updateDrag,
+    endDrag,
+    moveBy,
     applyPreferenceUpdates,
     updateRuntimeState,
     broadcastState,

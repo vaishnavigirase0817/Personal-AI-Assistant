@@ -134,7 +134,8 @@ export function normalizeSpokenBrandTokens(text) {
     .replace(/\bgit\s+hub\b/gi, 'GitHub')
     .replace(/\bv\s*s\s+code\b/gi, 'VS Code')
     .replace(/\banti[\s-]+gravity\b/gi, 'Antigravity')
-    .replace(/\basterix\b/gi, 'ASTRIX');
+    .replace(/\b(?:asterix|astrichs|astriks)\b/gi, 'ASTRIX')
+    .replace(/\b(open|launch|start|close|minimize|maximize|switch\s+to)\s+crow\b/gi, '$1 Chrome');
 }
 
 export function collapseRepeatedSpokenPhrase(text) {
@@ -164,6 +165,7 @@ export function parseSpokenTranscript(rawTranscript, { wakeWordRequired = false 
       return {
         ignored: true,
         commandText: '',
+        rawTranscript,
         reason: 'Wake word "ASTRIX" was not spoken at the start of the command.',
       };
     }
@@ -172,16 +174,18 @@ export function parseSpokenTranscript(rawTranscript, { wakeWordRequired = false 
       return {
         ignored: true,
         commandText: '',
+        rawTranscript,
         reason: 'Heard wake word "ASTRIX". Please include an instruction after saying ASTRIX.',
       };
     }
-    return { ignored: false, commandText: commandAfterWake, wakeDetected: true };
+    return { ignored: false, commandText: commandAfterWake, rawTranscript, wakeDetected: true };
   }
 
   const cleaned = collapseRepeatedSpokenPhrase(match && match[1] ? match[1].trim() : trimmed);
   return {
     ignored: false,
     commandText: cleaned,
+    rawTranscript,
     wakeDetected: Boolean(match),
   };
 }

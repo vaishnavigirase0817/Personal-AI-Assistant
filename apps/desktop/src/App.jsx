@@ -28,6 +28,7 @@ import { createApiClient } from './services/apiClient.js';
 import { executeActionSafely, inspectDesktopBridge } from './services/desktopBridge.js';
 import { getAuthClient, signOutUser, subscribeToAuthState } from './services/firebase.js';
 import { parseSpokenTranscript } from './services/voiceEngine.js';
+import { createBackendHealthMonitor } from './utils/backendHealthMonitor.js';
 import { createTabChordTracker } from './utils/shortcuts.js';
 import {
   mergeLiveTaskIntoHistory,
@@ -124,6 +125,7 @@ function App() {
   const taskControlsRef = useRef(new Map());
   const activeUidRef = useRef(null);
   const miniTriggerHandlerRef = useRef(null);
+  const miniCommandHandlerRef = useRef(null);
   const assistantNameDebounceRef = useRef(null);
   const assistantNameSeqRef = useRef(0);
   const preferencesSeqRef = useRef(0);
@@ -477,21 +479,30 @@ function App() {
   }, [clearPendingTimers, clearUserScopedState, hydrateAuthenticatedUser, syncElectronSession]);
 
   useEffect(() => {
-    if (authStatus !== 'authenticated' || !backendNotice) {
+    if (authStatus !== 'authenticated') {
       return undefined;
     }
 
-    const recoverId = setInterval(async () => {
-      const health = await apiClient.checkHealth();
-      if (health.ok) {
+    const monitor = createBackendHealthMonitor({
+      checkHealth: () => apiClient.checkHealth(),
+      retryIntervalMs: 5000,
+      heartbeatIntervalMs: 30000,
+      onRecovered: async () => {
+        setBackendNotice('');
         const currentUser = getAuthClient()?.currentUser;
         if (currentUser && activeUidRef.current === currentUser.uid) {
           await hydrateAuthenticatedUser(currentUser);
         }
-      }
-    }, 4000);
+      },
+      onOffline: (reason) => {
+        setBackendNotice(
+          `Backend server is offline (${reason || 'Failed to fetch'}). Local device execution remains active.`,
+        );
+      },
+    });
 
-    return () => clearInterval(recoverId);
+    monitor.start({ initiallyOffline: Boolean(backendNotice) });
+    return () => monitor.stop();
   }, [apiClient, authStatus, backendNotice, hydrateAuthenticatedUser]);
 
   const activeConversation =
@@ -548,6 +559,15 @@ function App() {
           })
         : () => {};
 
+    const unsubscribeMiniCmd =
+      desktopApi && typeof desktopApi.onMiniCommand === 'function'
+        ? desktopApi.onMiniCommand((payload) => {
+            if (payload?.text) {
+              miniCommandHandlerRef.current?.(payload.text);
+            }
+          })
+        : () => {};
+
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
@@ -555,6 +575,7 @@ function App() {
       unsubscribeIpc();
       unsubscribeBgState();
       unsubscribeMiniListen();
+      unsubscribeMiniCmd();
     };
   }, [authStatus, switchMode]);
 
@@ -1434,12 +1455,19 @@ function App() {
     await signOutUser();
   }
 
+  miniCommandHandlerRef.current = (text) => {
+    if (authStatus === 'authenticated' && typeof text === 'string' && text.trim()) {
+      sendTextMessage(text.trim());
+    }
+  };
+
   miniTriggerHandlerRef.current = async () => {
     if (authStatus !== 'authenticated') {
       return;
     }
     const desktopApi = typeof window !== 'undefined' ? window.desktopAPI : null;
     if (!desktopApi || typeof desktopApi.startNativeVoiceCapture !== 'function') {
+      setBackendNotice('Desktop voice capture bridge is unavailable.');
       return;
     }
     try {
@@ -1448,14 +1476,18 @@ function App() {
         model: voiceModel,
         engineMode: 'whisper',
       });
-      if (captureRes?.ok && typeof captureRes.transcript === 'string' && captureRes.transcript.trim()) {
+      if (!captureRes?.ok) {
+        setBackendNotice(captureRes?.message || 'Voice capture failed.');
+        return;
+      }
+      if (typeof captureRes.transcript === 'string' && captureRes.transcript.trim()) {
         const parsed = parseSpokenTranscript(captureRes.transcript, { wakeWordRequired: false });
         if (!parsed.ignored && parsed.commandText) {
           sendTextMessage(parsed.commandText);
         }
       }
-    } catch {
-      // Errors surface through native voice phase state on Mini Assistant & Voice Workspace
+    } catch (error) {
+      setBackendNotice(error?.message || 'Voice capture failed.');
     }
   };
 

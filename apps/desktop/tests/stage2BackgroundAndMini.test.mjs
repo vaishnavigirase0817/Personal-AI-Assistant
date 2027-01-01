@@ -230,7 +230,7 @@ describe('Stage 2 Background Lifecycle, Auto-Start & Floating Mini Assistant', (
       // Toggle mute updates snapshot honestly without fake wake word claim
       const muted = mgr.applyPreferenceUpdates({ miniAssistantMuted: true });
       assert.equal(muted.state.muted, true);
-      assert.equal(muted.state.wakeEngineStage, 'manual_whisper_stage2');
+      assert.equal(muted.state.wakeEngineStage, 'sherpa_onnx_stage3b');
       assert.ok(sentMain.some((e) => e.ch === 'assistant:background-state' && e.payload.muted === true));
       assert.ok(sentMini.some((e) => e.ch === 'assistant:mini-state' && e.payload.muted === true));
 

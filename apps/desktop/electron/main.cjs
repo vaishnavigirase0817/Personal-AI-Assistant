@@ -14,6 +14,7 @@ const { createShortcutManager } = require('./shortcutManager.cjs');
 const { createRuntimePreferencesStore } = require('./runtimePreferences.cjs');
 const { createTrayAndBackgroundManager } = require('./trayAndBackground.cjs');
 const { createNativeVoiceManager } = require('./voiceCapture.cjs');
+const { createWakeWordManager } = require('./wakeWordManager.cjs');
 
 process.on('uncaughtException', (error) => {
   console.error('[electron] Uncaught exception:', error);
@@ -193,6 +194,37 @@ const runtimePreferencesStore = createRuntimePreferencesStore({
 });
 
 let backgroundManager = null;
+let wakeWordManager = null;
+
+function syncWakeWordState() {
+  if (!wakeWordManager) return;
+  const prefs = runtimePreferencesStore.get();
+  const shouldRun =
+    sessionAuth.getSessionStatus().authenticated &&
+    prefs.backgroundAssistantEnabled &&
+    !prefs.miniAssistantMuted &&
+    !prefs.miniAssistantPaused;
+  if (shouldRun) {
+    const res = wakeWordManager.start({ sensitivity: prefs.wakeSensitivity });
+    backgroundManager?.updateRuntimeState({
+      diag: {
+        ...(backgroundManager.getSnapshot().diag || {}),
+        wakeEngine: res?.ok ? 'RUNNING' : 'STOPPED',
+        microphone: res?.ok ? 'ACTIVE' : 'INACTIVE',
+      },
+    });
+  } else {
+    wakeWordManager.stop();
+    backgroundManager?.updateRuntimeState({
+      diag: {
+        ...(backgroundManager.getSnapshot().diag || {}),
+        wakeEngine: 'STOPPED',
+        microphone: 'INACTIVE',
+        audioInput: 'NO AUDIO',
+      },
+    });
+  }
+}
 
 function openMainWindowFromBackground() {
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -247,6 +279,104 @@ const nativeVoiceManager = createNativeVoiceManager({
   },
 });
 
+async function triggerMiniVoiceCapture(source = 'mini') {
+  if (!sessionAuth.getSessionStatus().authenticated) {
+    openMainWindowFromBackground();
+    return { ok: false, reason: 'session_locked' };
+  }
+  if (runtimePreferencesStore.get().miniAssistantMuted) {
+    backgroundManager?.updateRuntimeState({
+      phase: 'muted',
+      statusText: 'Mic Muted',
+      lastResponse: 'Microphone is muted. Unmute to speak.',
+    });
+    return { ok: false, reason: 'mic_muted' };
+  }
+
+  wakeWordManager?.stop();
+  const curDiag = backgroundManager?.getSnapshot()?.diag || {};
+  backgroundManager?.updateRuntimeState({
+    phase: 'listening',
+    statusText: 'Listening...',
+    lastResponse: 'Listening for your voice command...',
+    diag: { ...curDiag, commandCapture: 'ACTIVE', whisper: 'LISTENING', wakeEngine: 'STOPPED' },
+  });
+
+  try {
+    const captureRes = await nativeVoiceManager.startCapture({
+      locale: 'auto',
+      model: 'base.en',
+      engineMode: 'whisper',
+    });
+
+    if (!captureRes?.ok) {
+      const errMsg = captureRes?.message || 'Voice capture failed.';
+      backgroundManager?.updateRuntimeState({
+        phase: 'error',
+        statusText: 'Mic Error',
+        lastResponse: errMsg,
+        diag: {
+          ...(backgroundManager?.getSnapshot()?.diag || {}),
+          commandCapture: 'INACTIVE',
+          whisper: 'ERROR',
+          wakeWord: 'WAITING',
+        },
+      });
+      return captureRes;
+    }
+
+    const transcript = typeof captureRes.transcript === 'string' ? captureRes.transcript.trim() : '';
+    if (!transcript) {
+      backgroundManager?.updateRuntimeState({
+        phase: 'standby',
+        statusText: 'No speech detected',
+        lastResponse: 'No speech detected. Ready.',
+        diag: {
+          ...(backgroundManager?.getSnapshot()?.diag || {}),
+          commandCapture: 'INACTIVE',
+          whisper: 'READY',
+          wakeWord: 'WAITING',
+        },
+      });
+      return { ok: true, transcript: '' };
+    }
+
+    backgroundManager?.updateRuntimeState({
+      phase: 'executing',
+      statusText: 'Running command...',
+      lastResponse: `Heard: "${transcript}"`,
+      diag: {
+        ...(backgroundManager?.getSnapshot()?.diag || {}),
+        commandCapture: 'INACTIVE',
+        whisper: 'READY',
+        taskEngine: 'EXECUTING',
+      },
+    });
+
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createMainWindow({ showOnReady: false });
+    }
+    mainWindow?.webContents.send('assistant:mini-command', { text: transcript, source });
+    return { ok: true, transcript };
+  } catch (error) {
+    const msg = error?.message || 'Voice capture failed.';
+    backgroundManager?.updateRuntimeState({
+      phase: 'error',
+      statusText: 'Capture Error',
+      lastResponse: msg,
+      diag: {
+        ...(backgroundManager?.getSnapshot()?.diag || {}),
+        commandCapture: 'INACTIVE',
+        whisper: 'ERROR',
+        wakeWord: 'WAITING',
+      },
+    });
+    return { ok: false, message: msg };
+  } finally {
+    syncWakeWordState();
+  }
+}
+
 backgroundManager = createTrayAndBackgroundManager({
   app,
   BrowserWindow,
@@ -262,18 +392,7 @@ backgroundManager = createTrayAndBackgroundManager({
   isSessionUnlocked: () => sessionAuth.getSessionStatus().authenticated,
   onOpenMainWindow: () => openMainWindowFromBackground(),
   onTriggerListen: () => {
-    if (!sessionAuth.getSessionStatus().authenticated) {
-      openMainWindowFromBackground();
-      return;
-    }
-    if (runtimePreferencesStore.get().miniAssistantMuted) {
-      return;
-    }
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      createMainWindow({ showOnReady: false });
-    }
-    // Triggers voice capture without forcing the hidden main window open
-    mainWindow?.webContents.send('assistant:trigger-listen-from-mini', { source: 'mini' });
+    void triggerMiniVoiceCapture('mini');
   },
   onTogglePause: () => {
     const cur = runtimePreferencesStore.get();
@@ -288,8 +407,43 @@ backgroundManager = createTrayAndBackgroundManager({
     backgroundManager.applyPreferenceUpdates({ miniAssistantMuted: nextMuted });
   },
   onExitRequested: () => {
+    wakeWordManager?.stop();
     nativeVoiceManager.dispose();
     shortcutManager.unregisterAll();
+  },
+  onPreferencesChanged: () => {
+    syncWakeWordState();
+  },
+});
+
+wakeWordManager = createWakeWordManager({
+  winRtCacheDir: path.join(app.getPath('userData'), 'voice-bin'),
+  onDiag: (evt) => {
+    const curDiag = backgroundManager?.getSnapshot()?.diag || {};
+    if (evt.type === 'wake_mic') {
+      backgroundManager?.updateRuntimeState({
+        diag: { ...curDiag, microphone: evt.ok ? 'ACTIVE' : 'INACTIVE', wakeEngine: 'RUNNING' },
+      });
+    } else if (evt.type === 'diag') {
+      backgroundManager?.updateRuntimeState({
+        diag: {
+          ...curDiag,
+          wakeEngine: 'RUNNING',
+          audioInput: evt.audioReceiving ? 'RECEIVING' : 'NO AUDIO',
+        },
+      });
+    }
+  },
+  onError: (evt) => {
+    const curDiag = backgroundManager?.getSnapshot()?.diag || {};
+    backgroundManager?.updateRuntimeState({
+      phase: 'error',
+      statusText: evt.message || evt.error || 'Wake engine error',
+      diag: { ...curDiag, wakeEngine: 'STOPPED', microphone: 'INACTIVE' },
+    });
+  },
+  onWakeDetected: () => {
+    void triggerMiniVoiceCapture('wake_word');
   },
 });
 
@@ -497,6 +651,7 @@ function registerIpcHandlers() {
     const idToken = payload && typeof payload.idToken === 'string' ? payload.idToken : '';
     const authRes = await sessionAuth.authorizeWithIdToken(idToken);
     backgroundManager?.broadcastState();
+    syncWakeWordState();
     return authRes;
   });
 
@@ -507,6 +662,7 @@ function registerIpcHandlers() {
     nativeVoiceManager.cancelActiveCapture();
     const clearRes = sessionAuth.clearSession();
     backgroundManager?.broadcastState();
+    syncWakeWordState();
     return clearRes;
   });
 
@@ -571,17 +727,30 @@ function registerIpcHandlers() {
     if (!backgroundManager?.isMiniSender(event)) {
       return { ok: false };
     }
+    return triggerMiniVoiceCapture('mini');
+  });
+
+  ipcMain.handle('assistant:mini-submit-command', (event, payload) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+    if (!text) {
+      return { ok: false, reason: 'empty_command' };
+    }
     if (!sessionAuth.getSessionStatus().authenticated) {
       openMainWindowFromBackground();
       return { ok: false, reason: 'session_locked' };
     }
-    if (runtimePreferencesStore.get().miniAssistantMuted) {
-      return { ok: false, reason: 'mic_muted' };
-    }
     if (!mainWindow || mainWindow.isDestroyed()) {
       createMainWindow({ showOnReady: false });
     }
-    mainWindow?.webContents.send('assistant:trigger-listen-from-mini', { source: 'mini' });
+    backgroundManager.updateRuntimeState({
+      phase: 'executing',
+      statusText: 'Running command...',
+      lastResponse: `Running: "${text}"`,
+    });
+    mainWindow?.webContents.send('assistant:mini-command', { text, source: 'mini' });
     return { ok: true };
   });
 
@@ -590,6 +759,76 @@ function registerIpcHandlers() {
       return { ok: false };
     }
     return backgroundManager.applyPreferenceUpdates({ miniAssistantVisible: false });
+  });
+
+  ipcMain.handle('assistant:mini-set-expanded', (event, expanded) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.setExpanded(Boolean(expanded));
+  });
+
+  ipcMain.handle('assistant:mini-set-minimized', (event, minimized) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.setMinimized(Boolean(minimized));
+  });
+
+  ipcMain.handle('assistant:mini-set-size-preset', (event, preset) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.setSizePreset(String(preset || 'medium'));
+  });
+
+  ipcMain.handle('assistant:mini-resize-start', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.startResize();
+  });
+
+  ipcMain.handle('assistant:mini-resize-move', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.updateResize();
+  });
+
+  ipcMain.handle('assistant:mini-resize-end', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.endResize();
+  });
+
+  ipcMain.handle('assistant:mini-drag-start', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.startDrag();
+  });
+
+  ipcMain.handle('assistant:mini-drag-move', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.updateDrag();
+  });
+
+  ipcMain.handle('assistant:mini-drag-end', (event) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.endDrag();
+  });
+
+  ipcMain.handle('assistant:mini-move-by', (event, payload) => {
+    if (!backgroundManager?.isMiniSender(event)) {
+      return { ok: false };
+    }
+    return backgroundManager.moveBy(payload?.dx || 0, payload?.dy || 0);
   });
 
   ipcMain.handle('assistant:mini-exit', (event) => {
@@ -633,7 +872,12 @@ function registerIpcHandlers() {
     const model = payload && typeof payload.model === 'string' ? payload.model : 'base.en';
     const engineMode =
       payload && typeof payload.engineMode === 'string' ? payload.engineMode : 'whisper';
-    return nativeVoiceManager.startCapture({ locale, model, engineMode });
+    wakeWordManager?.stop();
+    try {
+      return await nativeVoiceManager.startCapture({ locale, model, engineMode });
+    } finally {
+      syncWakeWordState();
+    }
   });
 
   ipcMain.handle('assistant:native-voice-finish', (event) => {

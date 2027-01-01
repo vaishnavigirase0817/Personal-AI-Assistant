@@ -233,8 +233,8 @@ def main():
                     use_silero_vad = audio_duration_s > 20.0
                     transcribe_kwargs.update(
                         {
-                            "beam_size": 3,
-                            "best_of": 3,
+                            "beam_size": 2,
+                            "best_of": 2,
                             "vad_filter": use_silero_vad,
                         }
                     )

@@ -670,7 +670,7 @@ public static class AstrixWinRtSpeech
                                     catch { }
                                 }
 
-                                if (consecutiveSilence >= 16) // 1.6s natural pause end tolerance
+                                if (consecutiveSilence >= 24) // 2.4s natural pause end tolerance
                                 {
                                     done = true;
                                     break;
@@ -745,10 +745,140 @@ public static class AstrixWinRtSpeech
         }
     }
 
+    private static int StreamWakePcm()
+    {
+        using (var mic = MicHandle.TryOpen())
+        {
+            if (mic.PermissionDenied)
+            {
+                WriteLineJson("{\"type\":\"wake_error\",\"errorCode\":\"not-allowed\",\"message\":\"Microphone permission denied by Windows.\"}");
+                return 2;
+            }
+            if (!mic.Available)
+            {
+                WriteLineJson("{\"type\":\"wake_error\",\"errorCode\":\"audio-capture\",\"message\":\"No active microphone detected.\"}");
+                return 2;
+            }
+
+            const int sampleRate = 16000;
+            WAVEFORMATEX fmt = new WAVEFORMATEX
+            {
+                wFormatTag = 1,
+                nChannels = 1,
+                nSamplesPerSec = sampleRate,
+                wBitsPerSample = 16,
+                nBlockAlign = 2,
+                nAvgBytesPerSec = sampleRate * 2,
+                cbSize = 0
+            };
+
+            IntPtr fmtPtr = Marshal.AllocCoTaskMem(Marshal.SizeOf(typeof(WAVEFORMATEX)));
+            IAudioClient audioClient = null;
+            IAudioCaptureClient captureClient = null;
+            try
+            {
+                Marshal.StructureToPtr(fmt, fmtPtr, false);
+                Guid iidClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                object clientObj;
+                int hrAct = mic.Device.Activate(ref iidClient, CLSCTX_ALL, IntPtr.Zero, out clientObj);
+                if (hrAct != 0 || clientObj == null)
+                {
+                    WriteLineJson("{\"type\":\"wake_error\",\"errorCode\":\"audio-capture\",\"message\":\"Unable to activate WASAPI audio client.\"}");
+                    return 2;
+                }
+                audioClient = (IAudioClient)clientObj;
+                int flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                int hrInit = audioClient.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000, 0, fmtPtr, IntPtr.Zero);
+                if (hrInit != 0)
+                {
+                    WriteLineJson("{\"type\":\"wake_error\",\"errorCode\":\"audio-capture\",\"message\":\"Unable to initialize 16kHz WASAPI stream.\"}");
+                    return 2;
+                }
+                Guid iidCapture = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
+                object capObj;
+                audioClient.GetService(ref iidCapture, out capObj);
+                captureClient = (IAudioCaptureClient)capObj;
+                audioClient.Start();
+                Console.Error.WriteLine("{\"type\":\"wake_mic\",\"ok\":true,\"device\":\"" + JsonEscape(mic.Name) + "\",\"sampleRate\":16000}");
+                Console.Error.Flush();
+
+                var stdout = Console.OpenStandardOutput();
+                bool stopRequested = false;
+                var stopThread = new Thread(() =>
+                {
+                    try
+                    {
+                        string line;
+                        while ((line = Console.In.ReadLine()) != null)
+                        {
+                            if (line.Trim().Equals("stop", StringComparison.OrdinalIgnoreCase))
+                            {
+                                stopRequested = true;
+                                break;
+                            }
+                        }
+                        stopRequested = true;
+                    }
+                    catch
+                    {
+                        stopRequested = true;
+                    }
+                }) { IsBackground = true };
+                stopThread.Start();
+
+                while (!stopRequested)
+                {
+                    uint packetSize = 0;
+                    captureClient.GetNextPacketSize(out packetSize);
+                    while (packetSize > 0 && !stopRequested)
+                    {
+                        IntPtr dataPtr;
+                        uint framesRead;
+                        uint bufFlags;
+                        ulong devPos;
+                        ulong qpcPos;
+                        int hrGet = captureClient.GetBuffer(out dataPtr, out framesRead, out bufFlags, out devPos, out qpcPos);
+                        if (hrGet != 0) break;
+                        int byteCount = (int)framesRead * 2;
+                        if (byteCount > 0)
+                        {
+                            byte[] chunk = new byte[byteCount];
+                            if ((bufFlags & AUDCLNT_BUFFERFLAGS_SILENT) == 0)
+                            {
+                                Marshal.Copy(dataPtr, chunk, 0, byteCount);
+                            }
+                            stdout.Write(chunk, 0, byteCount);
+                            stdout.Flush();
+                        }
+                        captureClient.ReleaseBuffer(framesRead);
+                        captureClient.GetNextPacketSize(out packetSize);
+                    }
+                    Thread.Sleep(25);
+                }
+                return 0;
+            }
+            finally
+            {
+                if (audioClient != null)
+                {
+                    try { audioClient.Stop(); } catch { }
+                    Marshal.ReleaseComObject(audioClient);
+                }
+                if (captureClient != null) Marshal.ReleaseComObject(captureClient);
+                Marshal.FreeCoTaskMem(fmtPtr);
+            }
+        }
+    }
+
     public static int Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
         string modeArg = args.Length > 0 ? (args[0] ?? "").Trim() : "--check-mic";
+
+        if (modeArg.Equals("--wake-stream", StringComparison.OrdinalIgnoreCase))
+        {
+            return StreamWakePcm();
+        }
 
         if (modeArg.Equals("--capture-wav", StringComparison.OrdinalIgnoreCase))
         {

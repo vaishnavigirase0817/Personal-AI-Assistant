@@ -7,10 +7,34 @@ const DEFAULT_RUNTIME_PREFERENCES = Object.freeze({
   miniAssistantVisible: true,
   miniAssistantPaused: false,
   miniAssistantMuted: false,
+  miniMinimized: false,
+  miniSizePreset: 'medium',
+  miniCustomSize: { width: 348, height: 74 },
   wakeSensitivity: 0.55,
   wakeListenTimeoutMs: 7000,
   miniWindowBounds: null,
 });
+
+const MINI_SIZE_PRESETS = Object.freeze({
+  small: { width: 260, height: 60 },
+  medium: { width: 348, height: 74 },
+  large: { width: 420, height: 100 },
+});
+
+function sanitizeMiniSize(rawSize, fallback = MINI_SIZE_PRESETS.medium) {
+  if (!rawSize || typeof rawSize !== 'object' || Array.isArray(rawSize)) {
+    return { ...fallback };
+  }
+  const w = Number(rawSize.width);
+  const h = Number(rawSize.height);
+  if (!Number.isFinite(w) || !Number.isFinite(h)) {
+    return { ...fallback };
+  }
+  return {
+    width: Math.min(540, Math.max(250, Math.round(w))),
+    height: Math.min(140, Math.max(58, Math.round(h))),
+  };
+}
 
 function sanitizeWakeSensitivity(rawValue, fallback = DEFAULT_RUNTIME_PREFERENCES.wakeSensitivity) {
   const num = Number(rawValue);
@@ -97,6 +121,19 @@ function sanitizeRuntimePreferences(patch = {}, current = DEFAULT_RUNTIME_PREFER
       typeof patch.miniAssistantMuted === 'boolean'
         ? patch.miniAssistantMuted
         : Boolean(base.miniAssistantMuted),
+    miniMinimized:
+      typeof patch.miniMinimized === 'boolean'
+        ? patch.miniMinimized
+        : Boolean(base.miniMinimized),
+    miniSizePreset:
+      typeof patch.miniSizePreset === 'string' &&
+      ['small', 'medium', 'large', 'custom'].includes(patch.miniSizePreset)
+        ? patch.miniSizePreset
+        : base.miniSizePreset || 'medium',
+    miniCustomSize:
+      patch.miniCustomSize !== undefined
+        ? sanitizeMiniSize(patch.miniCustomSize, base.miniCustomSize || MINI_SIZE_PRESETS.medium)
+        : sanitizeMiniSize(base.miniCustomSize, MINI_SIZE_PRESETS.medium),
     wakeSensitivity:
       patch.wakeSensitivity !== undefined
         ? sanitizeWakeSensitivity(patch.wakeSensitivity, base.wakeSensitivity)
@@ -241,9 +278,11 @@ function createRuntimePreferencesStore({
 
 module.exports = {
   DEFAULT_RUNTIME_PREFERENCES,
+  MINI_SIZE_PRESETS,
   applyOsAutoStartSetting,
   buildLoginItemArgs,
   clampBoundsToWorkArea,
   createRuntimePreferencesStore,
+  sanitizeMiniSize,
   sanitizeRuntimePreferences,
 };

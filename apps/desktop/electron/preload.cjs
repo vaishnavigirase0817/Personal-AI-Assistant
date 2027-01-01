@@ -91,6 +91,14 @@ contextBridge.exposeInMainWorld(
       ipcRenderer.on('assistant:trigger-listen-from-mini', listener);
       return () => ipcRenderer.removeListener('assistant:trigger-listen-from-mini', listener);
     },
+    onMiniCommand: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:mini-command', listener);
+      return () => ipcRenderer.removeListener('assistant:mini-command', listener);
+    },
     openSpeechPrivacySettings: () => ipcRenderer.invoke('assistant:open-speech-settings'),
     getShortcuts: () => ipcRenderer.invoke('assistant:get-shortcuts'),
     updateShortcuts: (shortcuts) => {

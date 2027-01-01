@@ -44,6 +44,10 @@ function createUiAutomationClient({
   scriptPath = resolveUiaScriptPath(),
   platform = process.platform,
 } = {}) {
+  const DISCOVERY_CACHE_TTL_MS = 45000;
+  const DISCOVERY_CACHE_MAX_ENTRIES = 24;
+  const discoveryCache = new Map();
+
   function runBridge(args) {
     if (platform !== 'win32') {
       return Promise.resolve({
@@ -137,10 +141,31 @@ function createUiAutomationClient({
       ];
       return runBridge(args);
     },
-    discoverApplications({ query = '', source = 'all', maxResults = 12 } = {}) {
+    discoverApplications({ query = '', source = 'all', maxResults = 12, bypassCache = false } = {}) {
+      const cacheKey = `${String(source || 'all').toLowerCase()}|${String(query || '').trim().toLowerCase()}|${Number(maxResults) || 12}`;
+      const now = Date.now();
+      if (!bypassCache && discoveryCache.has(cacheKey)) {
+        const entry = discoveryCache.get(cacheKey);
+        if (entry && now - entry.ts < DISCOVERY_CACHE_TTL_MS) {
+          return Promise.resolve({ ...entry.value, cached: true });
+        }
+        discoveryCache.delete(cacheKey);
+      }
       const args = ['-Command', 'discover-apps', '-DiscoverySource', source, '-MaxElements', String(maxResults)];
       if (query) args.push('-Query', query);
-      return runBridge(args);
+      return runBridge(args).then((res) => {
+        if (res?.ok && Array.isArray(res.apps)) {
+          if (discoveryCache.size >= DISCOVERY_CACHE_MAX_ENTRIES) {
+            const oldestKey = discoveryCache.keys().next().value;
+            if (oldestKey !== undefined) discoveryCache.delete(oldestKey);
+          }
+          discoveryCache.set(cacheKey, { ts: Date.now(), value: res });
+        }
+        return res;
+      });
+    },
+    invalidateDiscoveryCache() {
+      discoveryCache.clear();
     },
     manageWindow({
       operation = '',
@@ -151,6 +176,9 @@ function createUiAutomationClient({
       width,
       height,
     } = {}) {
+      if (operation === 'close') {
+        discoveryCache.clear();
+      }
       const args = [
         '-Command',
         'window-op',
