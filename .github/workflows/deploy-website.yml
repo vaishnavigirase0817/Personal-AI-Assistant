@@ -48,6 +48,7 @@ jobs:
       - name: Verify production build & exclude executables
         run: |
           test -f apps/website/dist/index.html
+          mkdir -p installer-hosting/public
           rm -rf installer-hosting/public/*
           cp -r apps/website/dist/. installer-hosting/public/
           if find installer-hosting/public -type f \( -name '*.exe' -o -name '*.msi' \) | grep -q .; then
