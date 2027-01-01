@@ -6,6 +6,8 @@ export function TopBar({
   hasMessages,
   isSidebarCollapsed,
   shortcuts,
+  floatingStateLabel = 'Visible',
+  onShowFloatingAssistant,
   onToggleSidebar,
   onSwitchToVoice,
   onOpenModeSelect,
@@ -61,6 +63,30 @@ export function TopBar({
       </div>
 
       <div className="topbar__right">
+        {onShowFloatingAssistant && (
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={onShowFloatingAssistant}
+            title={`Show Floating Assistant (${floatingStateLabel})`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              width="14"
+              height="14"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              style={{ verticalAlign: 'text-bottom', marginRight: '5px' }}
+              aria-hidden="true"
+            >
+              <rect x="3" y="4" width="18" height="14" rx="2.5" />
+              <rect x="11" y="10" width="8" height="5" rx="1.2" fill="currentColor" fillOpacity="0.2" />
+            </svg>
+            Show Floating Assistant ({floatingStateLabel})
+          </button>
+        )}
+
         <button
           type="button"
           className="ghost-btn"

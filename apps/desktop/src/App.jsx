@@ -1634,6 +1634,28 @@ function App() {
           hasMessages={(activeConversation?.messages || []).length > 0}
           isSidebarCollapsed={isSidebarCollapsed}
           shortcuts={shortcuts}
+          floatingStateLabel={
+            !backgroundSettings
+              ? 'Visible'
+              : !backgroundSettings.miniAssistantVisible
+                ? 'Hidden'
+                : backgroundSettings.minimized
+                  ? 'Minimized'
+                  : 'Visible'
+          }
+          onShowFloatingAssistant={
+            hasDesktopBridge
+              ? async () => {
+                  const api = typeof window !== 'undefined' ? window.desktopAPI : null;
+                  if (api && typeof api.showFloatingAssistant === 'function') {
+                    const res = await api.showFloatingAssistant();
+                    if (res?.state) {
+                      setBackgroundSettings(res.state);
+                    }
+                  }
+                }
+              : null
+          }
           onToggleSidebar={() => setIsSidebarCollapsed((prev) => !prev)}
           onSwitchToVoice={() => switchMode('voice')}
           onOpenModeSelect={() => switchMode('select')}

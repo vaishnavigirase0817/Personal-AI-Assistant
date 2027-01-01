@@ -69,6 +69,16 @@ contextBridge.exposeInMainWorld(
       return () => ipcRenderer.removeListener('assistant:voice-mic', listener);
     },
     getBackgroundSettings: () => ipcRenderer.invoke('assistant:get-background-settings'),
+    getActiveContext: () => ipcRenderer.invoke('assistant:get-active-context'),
+    onContextChanged: (callback) => {
+      if (typeof callback !== 'function') {
+        return () => {};
+      }
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('assistant:context-changed', listener);
+      return () => ipcRenderer.removeListener('assistant:context-changed', listener);
+    },
+    showFloatingAssistant: () => ipcRenderer.invoke('assistant:show-floating-assistant'),
     updateBackgroundSettings: (patch) => {
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
         return Promise.reject(new Error('Background settings payload must be a plain object.'));

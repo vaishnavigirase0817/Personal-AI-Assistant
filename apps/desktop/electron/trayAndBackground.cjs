@@ -83,6 +83,8 @@ function createTrayAndBackgroundManager({
     return {
       phase: liveState.phase || 'standby',
       statusText: liveState.statusText || 'Background Ready',
+      activeApplication: liveState.activeApplication || 'Desktop',
+      windowTitle: liveState.windowTitle || '',
       lastResponse: liveState.lastResponse || '',
       expanded: Boolean(liveState.expanded),
       minimized: Boolean(prefs.miniMinimized),
@@ -267,8 +269,11 @@ function createTrayAndBackgroundManager({
         click: () => onOpenMainWindow(),
       },
       {
-        label: prefs.miniAssistantVisible ? 'Hide Mini Assistant' : 'Show Mini Assistant',
-        click: () => applyPreferenceUpdates({ miniAssistantVisible: !prefs.miniAssistantVisible }),
+        label: prefs.miniAssistantVisible && !prefs.miniMinimized ? 'Hide Mini Assistant' : 'Show Floating Assistant',
+        click: () =>
+          prefs.miniAssistantVisible && !prefs.miniMinimized
+            ? applyPreferenceUpdates({ miniAssistantVisible: false })
+            : restoreFloatingAssistant(),
       },
       { type: 'separator' },
       {
@@ -381,6 +386,18 @@ function createTrayAndBackgroundManager({
     applyCurrentMiniBounds();
     broadcastState();
     return { ok: true, expanded: nextExpanded };
+  }
+
+  function restoreFloatingAssistant() {
+    preferencesStore.update({ miniAssistantVisible: true, miniMinimized: false });
+    const win = createOrShowMiniWindow();
+    if (win && !win.isDestroyed()) {
+      applyCurrentMiniBounds();
+      win.show();
+      win.focus();
+    }
+    broadcastState();
+    return { ok: true, state: getSnapshot() };
   }
 
   function setMinimized(minimized) {
@@ -500,6 +517,7 @@ function createTrayAndBackgroundManager({
   return {
     ensureTray,
     createOrShowMiniWindow,
+    restoreFloatingAssistant,
     hideMiniWindow,
     setExpanded,
     setMinimized,

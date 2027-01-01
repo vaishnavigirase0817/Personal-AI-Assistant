@@ -78,7 +78,12 @@
     shellEl.dataset.expanded = String(currentExpanded);
     shellEl.dataset.minimized = String(currentMinimized);
     panelEl.hidden = !currentExpanded || currentMinimized;
-    statusEl.textContent = formatStatusLabel(state);
+    const baseStatus = formatStatusLabel(state);
+    const appLabel =
+      state.activeApplication && state.activeApplication !== 'Desktop'
+        ? ` • ${state.activeApplication}`
+        : '';
+    statusEl.textContent = `${baseStatus}${appLabel}`;
 
     sizeBtns.forEach((btn) => {
       btn.classList.toggle('mini-size-btn--active', btn.dataset.size === state.sizePreset);

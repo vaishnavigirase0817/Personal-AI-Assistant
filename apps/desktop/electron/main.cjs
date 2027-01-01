@@ -15,6 +15,7 @@ const { createRuntimePreferencesStore } = require('./runtimePreferences.cjs');
 const { createTrayAndBackgroundManager } = require('./trayAndBackground.cjs');
 const { createNativeVoiceManager } = require('./voiceCapture.cjs');
 const { createWakeWordManager } = require('./wakeWordManager.cjs');
+const { createActiveContextManager } = require('./context/activeContextManager.cjs');
 
 process.on('uncaughtException', (error) => {
   console.error('[electron] Uncaught exception:', error);
@@ -195,6 +196,7 @@ const runtimePreferencesStore = createRuntimePreferencesStore({
 
 let backgroundManager = null;
 let wakeWordManager = null;
+let activeContextManager = null;
 
 function syncWakeWordState() {
   if (!wakeWordManager) return;
@@ -407,6 +409,7 @@ backgroundManager = createTrayAndBackgroundManager({
     backgroundManager.applyPreferenceUpdates({ miniAssistantMuted: nextMuted });
   },
   onExitRequested: () => {
+    activeContextManager?.stop();
     wakeWordManager?.stop();
     nativeVoiceManager.dispose();
     shortcutManager.unregisterAll();
@@ -444,6 +447,19 @@ wakeWordManager = createWakeWordManager({
   },
   onWakeDetected: () => {
     void triggerMiniVoiceCapture('wake_word');
+  },
+});
+
+activeContextManager = createActiveContextManager({
+  cacheDir: path.join(app.getPath('userData'), 'voice-bin'),
+  onContextChanged: (ctx) => {
+    backgroundManager?.updateRuntimeState({
+      activeApplication: ctx.activeApplication || 'Desktop',
+      windowTitle: ctx.windowTitle || '',
+    });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('assistant:context-changed', ctx);
+    }
   },
 });
 
@@ -674,6 +690,22 @@ function registerIpcHandlers() {
     return backgroundManager.getSnapshot();
   });
 
+  ipcMain.handle('assistant:get-active-context', (event) => {
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      throw new Error(auth.reason);
+    }
+    return activeContextManager.getSnapshot();
+  });
+
+  ipcMain.handle('assistant:show-floating-assistant', (event) => {
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      return { ok: false, error: auth.reason };
+    }
+    return backgroundManager.restoreFloatingAssistant();
+  });
+
   ipcMain.handle('assistant:update-background-settings', (event, rawPatch) => {
     const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
     if (!auth.ok) {
@@ -873,9 +905,11 @@ function registerIpcHandlers() {
     const engineMode =
       payload && typeof payload.engineMode === 'string' ? payload.engineMode : 'whisper';
     wakeWordManager?.stop();
+    activeContextManager?.pause();
     try {
       return await nativeVoiceManager.startCapture({ locale, model, engineMode });
     } finally {
+      activeContextManager?.resume();
       syncWakeWordState();
     }
   });
@@ -1319,6 +1353,7 @@ if (!gotSingleInstanceLock) {
     createMainWindow({ showOnReady: !launchedInBackground });
     backgroundManager.ensureTray();
     backgroundManager.createOrShowMiniWindow();
+    activeContextManager.start();
     setTimeout(() => {
       nativeVoiceManager.warmUpEngine().catch(() => {});
     }, 1200);
