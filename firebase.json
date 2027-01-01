@@ -1,0 +1,28 @@
+﻿{
+  "hosting": [
+    {
+      "target": "downloads",
+      "public": "installer-hosting/public",
+      "ignore": [
+        "firebase.json",
+        "**/.*",
+        "**/node_modules/**"
+      ],
+      "headers": [
+        {
+          "source": "**/*.exe",
+          "headers": [
+            {
+              "key": "Content-Type",
+              "value": "application/octet-stream"
+            },
+            {
+              "key": "Content-Disposition",
+              "value": "attachment"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
