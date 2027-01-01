@@ -1,0 +1,71 @@
+name: Deploy ASTRIX Website to Firebase Hosting
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'apps/website/**'
+      - 'firebase.json'
+      - '.firebaserc'
+      - '.github/workflows/deploy-website.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-astrix-website
+  cancel-in-progress: true
+
+jobs:
+  build_and_deploy:
+    name: Build & Deploy Website (astrix-downloads)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'apps/website/package-lock.json'
+
+      - name: Install website dependencies
+        working-directory: apps/website
+        run: npm ci
+
+      - name: Lint & test website
+        working-directory: apps/website
+        run: npm run lint && npm test
+
+      - name: Build website production bundle
+        working-directory: apps/website
+        run: npm run build
+
+      - name: Verify production build & exclude executables
+        run: |
+          test -f apps/website/dist/index.html
+          rm -rf installer-hosting/public/*
+          cp -r apps/website/dist/. installer-hosting/public/
+          if find installer-hosting/public -type f \( -name '*.exe' -o -name '*.msi' \) | grep -q .; then
+            echo "Error: executable files must not be deployed to Firebase Hosting."
+            exit 1
+          fi
+
+      - name: Authenticate & deploy to Firebase Hosting (downloads)
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_ASTRIX_E8A89 }}
+        run: |
+          if [ -z "$FIREBASE_SA_JSON" ]; then
+            echo "Missing secret FIREBASE_SERVICE_ACCOUNT_ASTRIX_E8A89."
+            exit 1
+          fi
+          SA_FILE="$RUNNER_TEMP/firebase-sa.json"
+          printf '%s' "$FIREBASE_SA_JSON" > "$SA_FILE"
+          chmod 600 "$SA_FILE"
+          export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
+          npx --yes firebase-tools deploy --only hosting:downloads --project astrix-e8a89 --non-interactive
+          rm -f "$SA_FILE"
