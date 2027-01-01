@@ -8,6 +8,8 @@ export function TopBar({
   shortcuts,
   floatingStateLabel = 'Visible',
   onShowFloatingAssistant,
+  keepOnScreen = true,
+  onToggleKeepOnScreen,
   onToggleSidebar,
   onSwitchToVoice,
   onOpenModeSelect,
@@ -84,6 +86,18 @@ export function TopBar({
               <rect x="11" y="10" width="8" height="5" rx="1.2" fill="currentColor" fillOpacity="0.2" />
             </svg>
             Show Floating Assistant ({floatingStateLabel})
+          </button>
+        )}
+
+        {onToggleKeepOnScreen && (
+          <button
+            type="button"
+            className="ghost-btn"
+            aria-pressed={Boolean(keepOnScreen)}
+            onClick={onToggleKeepOnScreen}
+            title="Keep ASTRIX Floating Assistant on top of other windows"
+          >
+            Keep on Screen: {keepOnScreen ? 'On' : 'Off'}
           </button>
         )}
 

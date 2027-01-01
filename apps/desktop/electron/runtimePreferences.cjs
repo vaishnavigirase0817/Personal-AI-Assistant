@@ -5,6 +5,7 @@ const DEFAULT_RUNTIME_PREFERENCES = Object.freeze({
   backgroundAssistantEnabled: true,
   autoStartAtLogin: false,
   miniAssistantVisible: true,
+  miniAlwaysOnTop: true,
   miniAssistantPaused: false,
   miniAssistantMuted: false,
   miniMinimized: false,

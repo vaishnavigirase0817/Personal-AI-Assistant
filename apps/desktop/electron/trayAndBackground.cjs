@@ -159,10 +159,10 @@ function createTrayAndBackgroundManager({
       minimizable: false,
       fullscreenable: false,
       skipTaskbar: true,
-      alwaysOnTop: true,
+      alwaysOnTop: Boolean(prefs.miniAlwaysOnTop),
       show: false,
       transparent: true,
-      title: 'ASTRIX Mini Assistant',
+      title: 'ASTRIX Floating Assistant',
       icon: iconPath,
       webPreferences: {
         preload: miniPreloadPath,
@@ -173,9 +173,9 @@ function createTrayAndBackgroundManager({
     });
 
     try {
-      miniWindow.setAlwaysOnTop(true, 'floating');
+      miniWindow.setAlwaysOnTop(Boolean(prefs.miniAlwaysOnTop), 'floating');
     } catch {
-      miniWindow.setAlwaysOnTop(true);
+      miniWindow.setAlwaysOnTop(Boolean(prefs.miniAlwaysOnTop));
     }
 
     miniWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -530,6 +530,19 @@ function createTrayAndBackgroundManager({
     endDrag,
     moveBy,
     applyPreferenceUpdates,
+    setMiniAlwaysOnTop: (enabled) => {
+      const next = Boolean(enabled);
+      preferencesStore.update({ miniAlwaysOnTop: next });
+      if (miniWindow && !miniWindow.isDestroyed()) {
+        try {
+          miniWindow.setAlwaysOnTop(next, 'floating');
+        } catch {
+          miniWindow.setAlwaysOnTop(next);
+        }
+      }
+      broadcastState();
+      return getSnapshot();
+    },
     updateRuntimeState,
     broadcastState,
     getSnapshot,

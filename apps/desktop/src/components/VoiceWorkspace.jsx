@@ -40,6 +40,10 @@ export function VoiceWorkspace({
   onResumeTask,
   onCancelTask,
   onSwitchToChat,
+  floatingStateLabel = 'Visible',
+  onShowFloatingAssistant,
+  keepOnScreen = true,
+  onToggleKeepOnScreen,
   onBackToModeSelect,
   onOpenSettings,
   onLogout,
@@ -371,6 +375,27 @@ export function VoiceWorkspace({
             </span>
           </div>
 
+          {onShowFloatingAssistant && (
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={onShowFloatingAssistant}
+              title={`Show Floating Assistant (${floatingStateLabel})`}
+            >
+              Show Floating Assistant ({floatingStateLabel})
+            </button>
+          )}
+          {onToggleKeepOnScreen && (
+            <button
+              type="button"
+              className="ghost-btn"
+              aria-pressed={Boolean(keepOnScreen)}
+              onClick={onToggleKeepOnScreen}
+              title="Keep ASTRIX Floating Assistant on top of other windows"
+            >
+              Keep on Screen: {keepOnScreen ? 'On' : 'Off'}
+            </button>
+          )}
           <button type="button" className="ghost-btn" onClick={onSwitchToChat}>
             Command Mode ({shortcuts.inAppChordChat})
           </button>

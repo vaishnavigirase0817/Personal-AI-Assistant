@@ -666,6 +666,9 @@ function registerIpcHandlers() {
     }
     const idToken = payload && typeof payload.idToken === 'string' ? payload.idToken : '';
     const authRes = await sessionAuth.authorizeWithIdToken(idToken);
+    if (authRes?.authenticated) {
+      backgroundManager?.createOrShowMiniWindow();
+    }
     backgroundManager?.broadcastState();
     syncWakeWordState();
     return authRes;
@@ -688,6 +691,14 @@ function registerIpcHandlers() {
       throw new Error(auth.reason);
     }
     return backgroundManager.getSnapshot();
+  });
+
+  ipcMain.handle('assistant:set-mini-always-on-top', (event, payload) => {
+    const auth = requireUnlockedIpcSession(isAuthorizedSender(event), sessionAuth);
+    if (!auth.ok) {
+      throw new Error(auth.reason);
+    }
+    return backgroundManager.setMiniAlwaysOnTop(Boolean(payload?.enabled));
   });
 
   ipcMain.handle('assistant:get-active-context', (event) => {

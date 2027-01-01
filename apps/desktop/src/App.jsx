@@ -1598,6 +1598,43 @@ function App() {
           onResumeTask={handleResumeTask}
           onCancelTask={handleCancelTask}
           onSwitchToChat={() => switchMode('chat')}
+          floatingStateLabel={
+            !backgroundSettings
+              ? 'Visible'
+              : !backgroundSettings.miniAssistantVisible
+                ? 'Hidden'
+                : backgroundSettings.minimized
+                  ? 'Minimized'
+                  : 'Visible'
+          }
+          onShowFloatingAssistant={
+            hasDesktopBridge
+              ? async () => {
+                  const api = typeof window !== 'undefined' ? window.desktopAPI : null;
+                  if (api && typeof api.showFloatingAssistant === 'function') {
+                    const res = await api.showFloatingAssistant();
+                    if (res?.state) {
+                      setBackgroundSettings(res.state);
+                    }
+                  }
+                }
+              : null
+          }
+          keepOnScreen={backgroundSettings?.miniAlwaysOnTop !== false}
+          onToggleKeepOnScreen={
+            hasDesktopBridge
+              ? async () => {
+                  const api = typeof window !== 'undefined' ? window.desktopAPI : null;
+                  if (api && typeof api.setMiniAlwaysOnTop === 'function') {
+                    const next = backgroundSettings?.miniAlwaysOnTop === false;
+                    const res = await api.setMiniAlwaysOnTop(next);
+                    if (res) {
+                      setBackgroundSettings(res);
+                    }
+                  }
+                }
+              : null
+          }
           onBackToModeSelect={() => switchMode('select')}
           onOpenSettings={() => setIsSettingsOpen(true)}
           onLogout={handleLogout}
@@ -1651,6 +1688,21 @@ function App() {
                     const res = await api.showFloatingAssistant();
                     if (res?.state) {
                       setBackgroundSettings(res.state);
+                    }
+                  }
+                }
+              : null
+          }
+          keepOnScreen={backgroundSettings?.miniAlwaysOnTop !== false}
+          onToggleKeepOnScreen={
+            hasDesktopBridge
+              ? async () => {
+                  const api = typeof window !== 'undefined' ? window.desktopAPI : null;
+                  if (api && typeof api.setMiniAlwaysOnTop === 'function') {
+                    const next = backgroundSettings?.miniAlwaysOnTop === false;
+                    const res = await api.setMiniAlwaysOnTop(next);
+                    if (res) {
+                      setBackgroundSettings(res);
                     }
                   }
                 }

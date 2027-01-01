@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld(
     platform: process.platform,
     getBridgeStatus: () => ipcRenderer.invoke('assistant:bridge-status'),
     getDeviceIdentity: () => ipcRenderer.invoke('assistant:get-device-identity'),
+    setMiniAlwaysOnTop: (enabled) =>
+      ipcRenderer.invoke('assistant:set-mini-always-on-top', { enabled: Boolean(enabled) }),
     startGoogleSignIn: (clientId) => ipcRenderer.invoke('assistant:google-signin', { clientId }),
     authorizeSession: (idToken) =>
       ipcRenderer.invoke('assistant:authorize-session', {
