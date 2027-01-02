@@ -293,7 +293,9 @@ export function VoiceWorkspace({
   const statusHeadline = voiceDisplay.headline;
 
   const spaceStateRef = useRef({ voicePhase, isMuted, handleToggleMicrophone });
-  spaceStateRef.current = { voicePhase, isMuted, handleToggleMicrophone };
+  useEffect(() => {
+    spaceStateRef.current = { voicePhase, isMuted, handleToggleMicrophone };
+  });
 
   useEffect(() => {
     const isEditableTarget = (target) => {
@@ -322,7 +324,7 @@ export function VoiceWorkspace({
         spaceHoldTimerRef.current = null;
         setSpaceHoldActive(false);
         toggleMic();
-      }, 3500);
+      }, 600);
     };
 
     const onKeyUp = (event) => {
@@ -643,7 +645,7 @@ export function VoiceWorkspace({
             onClick={handleToggleMicrophone}
           >
             {spaceHoldActive
-              ? 'Hold Spacebar (3.5s) to activate mic...'
+              ? 'Hold Spacebar (0.6s) to activate mic...'
               : voicePhase === 'preparing'
                 ? 'Starting Mic...'
                 : voicePhase === 'listening'
