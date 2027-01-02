@@ -159,7 +159,7 @@ function createTrayAndBackgroundManager({
       minimizable: false,
       fullscreenable: false,
       skipTaskbar: true,
-      alwaysOnTop: Boolean(prefs.miniAlwaysOnTop),
+      alwaysOnTop: prefs.miniAlwaysOnTop !== false,
       show: false,
       transparent: true,
       title: 'ASTRIX Floating Assistant',
@@ -172,11 +172,39 @@ function createTrayAndBackgroundManager({
       },
     });
 
-    try {
-      miniWindow.setAlwaysOnTop(Boolean(prefs.miniAlwaysOnTop), 'floating');
-    } catch {
-      miniWindow.setAlwaysOnTop(Boolean(prefs.miniAlwaysOnTop));
-    }
+    const applyAlwaysOnTopState = () => {
+      if (!miniWindow || miniWindow.isDestroyed()) return;
+      const keepOnTop = preferencesStore.get().miniAlwaysOnTop !== false;
+      try {
+        miniWindow.setAlwaysOnTop(keepOnTop, 'screen-saver');
+      } catch {
+        miniWindow.setAlwaysOnTop(keepOnTop);
+      }
+      if (typeof miniWindow.setVisibleOnAllWorkspaces === 'function') {
+        try {
+          miniWindow.setVisibleOnAllWorkspaces(keepOnTop, { visibleOnFullScreen: true });
+        } catch {
+          // Ignore workspace API errors on unsupported platforms
+        }
+      }
+    };
+
+    const logMiniDiag = (eventName) => {
+      if (!miniWindow || miniWindow.isDestroyed()) return;
+      try {
+        console.log(`[miniWindow:${eventName}]`, {
+          visible: miniWindow.isVisible(),
+          minimized: miniWindow.isMinimized(),
+          alwaysOnTop: miniWindow.isAlwaysOnTop(),
+          bounds: miniWindow.getBounds(),
+        });
+      } catch {
+        // Ignore diagnostic logging errors
+      }
+    };
+
+    applyAlwaysOnTopState();
+    logMiniDiag('created');
 
     miniWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     miniWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
@@ -218,19 +246,35 @@ function createTrayAndBackgroundManager({
 
     miniWindow.once('ready-to-show', () => {
       if (!miniWindow || miniWindow.isDestroyed()) return;
+      applyAlwaysOnTopState();
       if (typeof miniWindow.showInactive === 'function') {
         miniWindow.showInactive();
       } else {
         miniWindow.show();
       }
+      logMiniDiag('ready-to-show');
       broadcastState();
     });
 
+    miniWindow.on('show', () => {
+      applyAlwaysOnTopState();
+      logMiniDiag('show');
+    });
+    miniWindow.on('hide', () => logMiniDiag('hide'));
+    miniWindow.on('minimize', () => logMiniDiag('minimize'));
+    miniWindow.on('restore', () => {
+      applyAlwaysOnTopState();
+      logMiniDiag('restore');
+    });
+    miniWindow.on('focus', () => logMiniDiag('focus'));
+
     miniWindow.on('closed', () => {
+      console.log('[miniWindow:closed]');
       miniWindow = null;
     });
 
     miniWindow.on('blur', () => {
+      logMiniDiag('blur');
       if (liveState.expanded) {
         setExpanded(false);
       }
@@ -535,7 +579,7 @@ function createTrayAndBackgroundManager({
       preferencesStore.update({ miniAlwaysOnTop: next });
       if (miniWindow && !miniWindow.isDestroyed()) {
         try {
-          miniWindow.setAlwaysOnTop(next, 'floating');
+          miniWindow.setAlwaysOnTop(next, 'screen-saver');
         } catch {
           miniWindow.setAlwaysOnTop(next);
         }

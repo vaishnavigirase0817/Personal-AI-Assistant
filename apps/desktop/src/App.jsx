@@ -1635,6 +1635,21 @@ function App() {
                 }
               : null
           }
+          startWithWindows={Boolean(backgroundSettings?.autoStartAtLogin)}
+          onToggleStartWithWindows={
+            hasDesktopBridge
+              ? async () => {
+                  const api = typeof window !== 'undefined' ? window.desktopAPI : null;
+                  if (api && typeof api.updateBackgroundSettings === 'function') {
+                    const next = !backgroundSettings?.autoStartAtLogin;
+                    const res = await api.updateBackgroundSettings({ autoStartAtLogin: next });
+                    if (res) {
+                      setBackgroundSettings(res);
+                    }
+                  }
+                }
+              : null
+          }
           onBackToModeSelect={() => switchMode('select')}
           onOpenSettings={() => setIsSettingsOpen(true)}
           onLogout={handleLogout}
@@ -1701,6 +1716,21 @@ function App() {
                   if (api && typeof api.setMiniAlwaysOnTop === 'function') {
                     const next = backgroundSettings?.miniAlwaysOnTop === false;
                     const res = await api.setMiniAlwaysOnTop(next);
+                    if (res) {
+                      setBackgroundSettings(res);
+                    }
+                  }
+                }
+              : null
+          }
+          startWithWindows={Boolean(backgroundSettings?.autoStartAtLogin)}
+          onToggleStartWithWindows={
+            hasDesktopBridge
+              ? async () => {
+                  const api = typeof window !== 'undefined' ? window.desktopAPI : null;
+                  if (api && typeof api.updateBackgroundSettings === 'function') {
+                    const next = !backgroundSettings?.autoStartAtLogin;
+                    const res = await api.updateBackgroundSettings({ autoStartAtLogin: next });
                     if (res) {
                       setBackgroundSettings(res);
                     }

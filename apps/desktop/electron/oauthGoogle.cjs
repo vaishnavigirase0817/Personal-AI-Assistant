@@ -1,5 +1,41 @@
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const http = require('node:http');
+const path = require('node:path');
+
+function readDesktopGoogleClientSecret() {
+  const fromEnv =
+    typeof process.env.GOOGLE_OAUTH_CLIENT_SECRET === 'string'
+      ? process.env.GOOGLE_OAUTH_CLIENT_SECRET.trim()
+      : '';
+  if (fromEnv) {
+    return fromEnv;
+  }
+  try {
+    const envPath = path.resolve(__dirname, '..', '.env');
+    if (!fs.existsSync(envPath)) {
+      return '';
+    }
+    const lines = fs.readFileSync(envPath, 'utf8').split(/\r?\n/);
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) {
+        continue;
+      }
+      const eqIdx = trimmed.indexOf('=');
+      if (eqIdx === -1) {
+        continue;
+      }
+      const key = trimmed.slice(0, eqIdx).trim();
+      if (key === 'GOOGLE_OAUTH_CLIENT_SECRET') {
+        return trimmed.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+      }
+    }
+  } catch {
+    // Ignore .env read errors
+  }
+  return '';
+}
 
 function toBase64Url(buffer) {
   return buffer
@@ -32,7 +68,7 @@ function renderCallbackHtml(title, message, isError = false) {
 </html>`;
 }
 
-async function startGooglePkceSignIn({ clientId, shell }) {
+async function startGooglePkceSignIn({ clientId, clientSecret, shell, fetchImpl = fetch }) {
   if (
     typeof clientId !== 'string' ||
     !clientId.trim() ||
@@ -109,18 +145,31 @@ async function startGooglePkceSignIn({ clientId, shell }) {
           redirect_uri: redirectUri,
         });
 
-        if (process.env.GOOGLE_OAUTH_CLIENT_SECRET) {
-          tokenParams.set('client_secret', process.env.GOOGLE_OAUTH_CLIENT_SECRET);
+        const resolvedSecret =
+          typeof clientSecret === 'string' && clientSecret.trim()
+            ? clientSecret.trim()
+            : readDesktopGoogleClientSecret();
+        if (resolvedSecret) {
+          tokenParams.set('client_secret', resolvedSecret);
         }
 
-        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        const tokenRes = await fetchImpl('https://oauth2.googleapis.com/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: tokenParams.toString(),
         });
 
-        const tokenJson = await tokenRes.json();
+        let tokenJson = {};
+        try {
+          tokenJson = await tokenRes.json();
+        } catch {
+          tokenJson = {};
+        }
         if (!tokenRes.ok || !tokenJson.id_token) {
+          const errCode = typeof tokenJson.error === 'string' ? tokenJson.error : `http_${tokenRes.status}`;
+          const errDesc =
+            typeof tokenJson.error_description === 'string' ? tokenJson.error_description : '';
+          console.error(`[oauthGoogle] Token exchange failed: HTTP ${tokenRes.status} (${errCode})`);
           res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
           res.end(
             renderCallbackHtml(
@@ -132,13 +181,16 @@ async function startGooglePkceSignIn({ clientId, shell }) {
           cleanup();
           if (!settled) {
             settled = true;
-            reject(
-              new Error(
-                tokenJson.error_description ||
-                  tokenJson.error ||
-                  'Failed to exchange Google OAuth code for ID token.',
-              ),
-            );
+            const detail = errDesc ? `${errCode}: ${errDesc}` : errCode;
+            if (errDesc.toLowerCase().includes('client_secret is missing')) {
+              reject(
+                new Error(
+                  'Google OAuth Desktop client requires GOOGLE_OAUTH_CLIENT_SECRET in apps/desktop/.env (local dev) or backend-mediated token exchange (packaged builds).',
+                ),
+              );
+            } else {
+              reject(new Error(`Google token exchange failed (${detail}).`));
+            }
           }
           return;
         }

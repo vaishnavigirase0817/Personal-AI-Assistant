@@ -114,6 +114,10 @@ function sanitizeRuntimePreferences(patch = {}, current = DEFAULT_RUNTIME_PREFER
       typeof patch.miniAssistantVisible === 'boolean'
         ? patch.miniAssistantVisible
         : Boolean(base.miniAssistantVisible),
+    miniAlwaysOnTop:
+      typeof patch.miniAlwaysOnTop === 'boolean'
+        ? patch.miniAlwaysOnTop
+        : base.miniAlwaysOnTop !== false,
     miniAssistantPaused:
       typeof patch.miniAssistantPaused === 'boolean'
         ? patch.miniAssistantPaused

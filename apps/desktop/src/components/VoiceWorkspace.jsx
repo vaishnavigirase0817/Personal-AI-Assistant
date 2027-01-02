@@ -44,6 +44,8 @@ export function VoiceWorkspace({
   onShowFloatingAssistant,
   keepOnScreen = true,
   onToggleKeepOnScreen,
+  startWithWindows = false,
+  onToggleStartWithWindows,
   onBackToModeSelect,
   onOpenSettings,
   onLogout,
@@ -57,6 +59,8 @@ export function VoiceWorkspace({
   const [transcriptPreview, setTranscriptPreview] = useState('');
   const [voiceNotice, setVoiceNotice] = useState('');
   const [voiceErrorCode, setVoiceErrorCode] = useState('');
+  const [spaceHoldActive, setSpaceHoldActive] = useState(false);
+  const spaceHoldTimerRef = useRef(null);
   const captureRef = useRef(null);
   const startingCaptureRef = useRef(false);
   const lastSpokenMsgKeyRef = useRef(
@@ -288,6 +292,56 @@ export function VoiceWorkspace({
   const effectiveCoreStatus = voiceDisplay.coreStatus;
   const statusHeadline = voiceDisplay.headline;
 
+  const spaceStateRef = useRef({ voicePhase, isMuted, handleToggleMicrophone });
+  spaceStateRef.current = { voicePhase, isMuted, handleToggleMicrophone };
+
+  useEffect(() => {
+    const isEditableTarget = (target) => {
+      if (!target || typeof target.tagName !== 'string') return false;
+      const tag = target.tagName.toUpperCase();
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target.isContentEditable);
+    };
+
+    const clearHoldTimer = () => {
+      if (spaceHoldTimerRef.current) {
+        clearTimeout(spaceHoldTimerRef.current);
+        spaceHoldTimerRef.current = null;
+      }
+      setSpaceHoldActive(false);
+    };
+
+    const onKeyDown = (event) => {
+      if (event.code !== 'Space' || event.repeat) return;
+      if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return;
+      const { voicePhase: phase, isMuted: muted, handleToggleMicrophone: toggleMic } = spaceStateRef.current;
+      if (phase !== 'idle' || muted || spaceHoldTimerRef.current) return;
+
+      setSpaceHoldActive(true);
+      spaceHoldTimerRef.current = setTimeout(() => {
+        spaceHoldTimerRef.current = null;
+        setSpaceHoldActive(false);
+        toggleMic();
+      }, 3500);
+    };
+
+    const onKeyUp = (event) => {
+      if (event.code === 'Space') {
+        clearHoldTimer();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearHoldTimer);
+    return () => {
+      clearHoldTimer();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearHoldTimer);
+    };
+  }, []);
+
   return (
     <div className="voice-shell">
       <div className="ambient-grid" aria-hidden="true" />
@@ -378,11 +432,12 @@ export function VoiceWorkspace({
           {onShowFloatingAssistant && (
             <button
               type="button"
-              className="ghost-btn"
+              className="floating-assistant-cta"
               onClick={onShowFloatingAssistant}
-              title={`Show Floating Assistant (${floatingStateLabel})`}
+              title={`Show ASTRIX Floating Assistant (${floatingStateLabel})`}
             >
-              Show Floating Assistant ({floatingStateLabel})
+              <span>✦ SHOW ASTRIX FLOATING ASSISTANT</span>
+              <span className="floating-assistant-cta__status">{String(floatingStateLabel).toUpperCase()}</span>
             </button>
           )}
           {onToggleKeepOnScreen && (
@@ -393,7 +448,18 @@ export function VoiceWorkspace({
               onClick={onToggleKeepOnScreen}
               title="Keep ASTRIX Floating Assistant on top of other windows"
             >
-              Keep on Screen: {keepOnScreen ? 'On' : 'Off'}
+              KEEP ON SCREEN: {keepOnScreen ? 'ON' : 'OFF'}
+            </button>
+          )}
+          {onToggleStartWithWindows && (
+            <button
+              type="button"
+              className="ghost-btn"
+              aria-pressed={Boolean(startWithWindows)}
+              onClick={onToggleStartWithWindows}
+              title="Start ASTRIX Floating Assistant with Windows"
+            >
+              START WITH WINDOWS: {startWithWindows ? 'ON' : 'OFF'}
             </button>
           )}
           <button type="button" className="ghost-btn" onClick={onSwitchToChat}>
@@ -576,13 +642,15 @@ export function VoiceWorkspace({
             }`}
             onClick={handleToggleMicrophone}
           >
-            {voicePhase === 'preparing'
-              ? 'Starting Mic...'
-              : voicePhase === 'listening'
-                ? 'Finish & Run'
-                : voicePhase === 'processing'
-                  ? 'Transcribing...'
-                  : 'Start Listening'}
+            {spaceHoldActive
+              ? 'Hold Spacebar (3.5s) to activate mic...'
+              : voicePhase === 'preparing'
+                ? 'Starting Mic...'
+                : voicePhase === 'listening'
+                  ? 'Finish & Run'
+                  : voicePhase === 'processing'
+                    ? 'Transcribing...'
+                    : 'Start Listening'}
           </button>
 
           <button

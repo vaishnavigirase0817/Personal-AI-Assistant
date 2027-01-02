@@ -134,7 +134,7 @@ export function normalizeSpokenBrandTokens(text) {
     .replace(/\bgit\s+hub\b/gi, 'GitHub')
     .replace(/\bv\s*s\s+code\b/gi, 'VS Code')
     .replace(/\banti[\s-]+gravity\b/gi, 'Antigravity')
-    .replace(/\b(?:asterix|astrichs|astriks)\b/gi, 'ASTRIX')
+    .replace(/\b(?:asterix|asterisk|astryx|astrichs|astriks)\b/gi, 'ASTRIX')
     .replace(/\b(open|launch|start|close|minimize|maximize|switch\s+to)\s+crow\b/gi, '$1 Chrome');
 }
 
